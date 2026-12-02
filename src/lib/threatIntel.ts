@@ -1,4 +1,4 @@
-import { Asset, Threat, Alert, Geofence } from '@/types/tactical';
+import type { Asset, Alert, Geofence } from '@/types/tactical';
 
 export interface PredictedPosition {
   lat: number;
@@ -103,128 +103,65 @@ export function haversineDistance(lat1: number, lng1: number, lat2: number, lng2
   return R * c;
 }
 
-// Check if a point is inside a geofence
-export function isPointInGeofence(lat: number, lng: number, geofence: Geofence): boolean {
-  if (geofence.type === 'circle' && geofence.radius) {
-    const center = geofence.coordinates[0];
-    return haversineDistance(lat, lng, center[1], center[0]) <= geofence.radius;
-  }
-  // Polygon support can be added here with ray casting
-  return false;
+/** Meters from a point to a circular zone's boundary; 0 when inside. */
+export function distanceToZone(lat: number, lng: number, zone: Geofence): number {
+  const [cLng, cLat] = zone.coordinates[0];
+  return Math.max(0, haversineDistance(lat, lng, cLat, cLng) - (zone.radius || 0));
 }
 
-// Detect which geofence an asset is currently inside
-export function detectGeofenceViolations(
-  assets: Asset[],
-  geofences: Geofence[]
-): { asset: Asset; geofence: Geofence; distance: number }[] {
-  const violations: { asset: Asset; geofence: Geofence; distance: number }[] = [];
+const isBasePerimeter = (zone: Geofence) => zone.id.startsWith('base-inner-');
+const isRestrictedRing = (zone: Geofence) => zone.id.startsWith('base-outer-');
 
-  for (const asset of assets) {
-    for (const geofence of geofences) {
-      const distance = haversineDistance(
-        asset.position.lat,
-        asset.position.lng,
-        geofence.coordinates[0][1],
-        geofence.coordinates[0][0]
-      );
-      if (distance <= (geofence.radius || 0)) {
-        violations.push({ asset, geofence, distance });
-      }
-    }
+/** The wide restricted ring warns; the perimeter, or a drone over a named facility, is critical. */
+const isCriticalZone = (zone: Geofence, isDrone: boolean) => isBasePerimeter(zone) || (isDrone && !isRestrictedRing(zone));
+
+/** Seconds until the dead-reckoned path first enters the zone, or null within the window. */
+export function timeToEntry(asset: Asset, zone: Geofence, seconds = 300): number | null {
+  for (const pos of predictPath(asset, seconds)) {
+    if (distanceToZone(pos.lat, pos.lng, zone) === 0) return pos.timeSeconds;
   }
-
-  return violations;
+  return null;
 }
 
-// Predict if any asset will enter a geofence within the prediction window
-export function predictGeofenceIncursions(
-  assets: Asset[],
-  geofences: Geofence[],
-  seconds: number = 300
-): { asset: Asset; geofence: Geofence; timeToEntry: number; distance: number }[] {
-  const incursions: { asset: Asset; geofence: Geofence; timeToEntry: number; distance: number }[] = [];
-
-  for (const asset of assets) {
-    const path = predictPath(asset, seconds);
-    for (const geofence of geofences) {
-      for (const pos of path) {
-        const distance = haversineDistance(
-          pos.lat,
-          pos.lng,
-          geofence.coordinates[0][1],
-          geofence.coordinates[0][0]
-        );
-        if (distance <= (geofence.radius || 0)) {
-          incursions.push({ asset, geofence, timeToEntry: pos.timeSeconds, distance });
-          break; // Only report first incursion per geofence per asset
-        }
-      }
-    }
-  }
-
-  return incursions;
-}
-
-// Generate alerts from violations and predicted incursions
-export function generateAlerts(assets: Asset[], existingThreats: Threat[], geofences: Geofence[] = []): Alert[] {
+/**
+ * Alerts only for tracks of interest: non-cooperative traffic, Remote ID drones and emergency squawks.
+ * Messages carry no changing numbers, so the same situation keeps the same alert instead of a new one each poll.
+ */
+export function generateAlerts(assets: Asset[], geofences: Geofence[] = []): Alert[] {
   const alerts: Alert[] = [];
   const now = Date.now();
+  const push = (a: Omit<Alert, 'id' | 'timestamp' | 'acknowledged' | 'type'>) =>
+    alerts.push({ ...a, id: `${a.relatedAssetId}-${a.relatedGeofenceId ?? 'sq'}-${a.severity}-${now}`, type: 'threat', timestamp: now, acknowledged: false });
 
-  // Current violations
-  const violations = detectGeofenceViolations(assets, geofences);
-  for (const v of violations) {
-    alerts.push({
-      id: `violation-${v.asset.id}-${v.geofence.id}-${now}`,
-      type: 'threat',
-      severity: v.distance < 1000 ? 'critical' : 'warning',
-      message: `${v.asset.name} inside ${v.geofence.name} — ${Math.round(v.distance / 1000)}km from center`,
-      timestamp: now,
-      acknowledged: false,
-      relatedAssetId: v.asset.id,
-      relatedGeofenceId: v.geofence.id,
-    });
+  for (const asset of assets) {
+    const m = asset.metadata ?? {};
+    if (m.emergency) {
+      push({ severity: 'critical', message: `${asset.name} squawking ${m.squawk} (${m.emergency})`, relatedAssetId: asset.id });
+    }
+    if (m.cooperative || m.onGround) continue;
+
+    const isDrone = m.source === 'Remote ID';
+    for (const zone of geofences) {
+      if (distanceToZone(asset.position.lat, asset.position.lng, zone) === 0) {
+        push({
+          severity: isCriticalZone(zone, isDrone) ? 'critical' : 'warning',
+          message: `${asset.name} inside ${zone.name}`,
+          relatedAssetId: asset.id,
+          relatedGeofenceId: zone.id,
+        });
+        continue;
+      }
+      const eta = timeToEntry(asset, zone);
+      if (eta !== null) {
+        push({
+          severity: eta <= 60 && isCriticalZone(zone, isDrone) ? 'critical' : 'warning',
+          message: `${asset.name} projected to enter ${zone.name} within ${eta <= 60 ? '1' : '5'} min`,
+          relatedAssetId: asset.id,
+          relatedGeofenceId: zone.id,
+        });
+      }
+    }
   }
-
-  // Predicted incursions
-  const incursions = predictGeofenceIncursions(assets, geofences);
-  for (const i of incursions) {
-    // Skip if already inside
-    if (violations.some(v => v.asset.id === i.asset.id && v.geofence.id === i.geofence.id)) continue;
-
-    alerts.push({
-      id: `predicted-${i.asset.id}-${i.geofence.id}-${now}`,
-      type: 'threat',
-      severity: i.timeToEntry < 60 ? 'critical' : 'warning',
-      message: `${i.asset.name} predicted to enter ${i.geofence.name} in ${Math.round(i.timeToEntry / 60)} min`,
-      timestamp: now,
-      acknowledged: false,
-      relatedAssetId: i.asset.id,
-      relatedGeofenceId: i.geofence.id,
-    });
-  }
-
-  // Existing threats
-  for (const threat of existingThreats) {
-    alerts.push({
-      id: `threat-${threat.id}-${now}`,
-      type: 'threat',
-      severity: threat.severity === 'critical' ? 'critical' : 'warning',
-      message: `${threat.name} detected — severity ${threat.severity}`,
-      timestamp: now,
-      acknowledged: false,
-      relatedThreatId: threat.id,
-    });
-  }
-
   return alerts;
 }
 
-// De-duplicate alerts by message content (keep latest)
-export function deduplicateAlerts(alerts: Alert[]): Alert[] {
-  const seen = new Map<string, Alert>();
-  for (const alert of alerts) {
-    seen.set(alert.message, alert);
-  }
-  return Array.from(seen.values()).sort((a, b) => b.timestamp - a.timestamp);
-}

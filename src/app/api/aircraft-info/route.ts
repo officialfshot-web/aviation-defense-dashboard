@@ -39,7 +39,7 @@ async function fetchWikimediaImage(query: string) {
     const data = await res.json();
     const pages = data?.query?.pages;
     if (!pages) return null;
-    const first = Object.values(pages)[0] as any;
+    const first = Object.values(pages)[0] as { imageinfo?: { thumburl?: string; url?: string }[] } | undefined;
     const imageInfo = first?.imageinfo?.[0];
     return imageInfo?.thumburl || imageInfo?.url || null;
   } catch {
@@ -65,7 +65,7 @@ async function fetchWikipediaPageImage(title: string) {
     const data = await res.json();
     const pages = data?.query?.pages;
     if (!pages) return null;
-    const first = Object.values(pages)[0] as any;
+    const first = Object.values(pages)[0] as { thumbnail?: { source?: string } } | undefined;
     return first?.thumbnail?.source || null;
   } catch {
     return null;

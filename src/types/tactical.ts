@@ -1,19 +1,10 @@
-export interface MilStd2525D {
-  sidc?: string; // 15-character Symbol Identification Code
-  echelon?: 'team' | 'squad' | 'section' | 'platoon' | 'company' | 'battalion' | 'regiment' | 'brigade' | 'division' | 'corps' | 'army';
-  status?: 'present' | 'anticipated' | 'planned';
-  countryCode?: string; // 2-char ISO country code
-  taskForce?: boolean;
-  headquarters?: boolean;
-  feintDummy?: boolean;
-  symbolSet?: 'air' | 'ground' | 'sea' | 'subsurface' | 'space' | 'land' | 'cyber';
-  entityType?: string; // Specific entity type code
-}
+export type TrackSource = 'ADS-B' | 'Remote ID';
 
 export interface Asset {
   id: string;
-  type: 'friendly' | 'hostile' | 'unknown' | 'neutral' | 'pending' | 'assumed_friend';
-  category: 'ground' | 'air' | 'sea' | 'infrastructure';
+  /** 'neutral' = cooperative traffic known to ATC, 'unknown' = everything else. No IFF data, so never friend/hostile. */
+  type: 'neutral' | 'unknown';
+  category: 'air';
   name: string;
   position: {
     lat: number;
@@ -22,9 +13,8 @@ export interface Asset {
   };
   heading: number;
   speed: number;
-  status: 'active' | 'inactive' | 'damaged' | 'destroyed';
+  status: 'active' | 'inactive';
   lastUpdate: number;
-  milStd2525D?: MilStd2525D;
   metadata?: {
     icao24?: string;
     callsign?: string;
@@ -32,20 +22,20 @@ export interface Asset {
     squawk?: string;
     verticalRate?: number;
     onGround?: boolean;
-    source?: string;
+    source?: TrackSource;
+    /** Transponder squawk assigned by ATC, so a controller is talking to this aircraft */
+    cooperative?: boolean;
+    emergency?: 'hijack' | 'radio failure' | 'general emergency';
     aircraftType?: string;
     registration?: string;
     operator?: string;
     imageUrl?: string;
-    classification?: 'helicopter' | 'military' | 'cargo' | 'commercial' | 'general_aviation' | 'unknown';
+    classification?: 'helicopter' | 'military' | 'cargo' | 'commercial' | 'general_aviation' | 'uas' | 'unknown';
     landingStatus?: 'landed' | 'landing' | 'departing' | 'airborne' | 'unknown';
     nearestAirport?: { icao: string; name: string; distanceM: number };
-    route?: {
-      origin: string | null;
-      destination: string | null;
-      routeString: string | null;
-      airports: string[];
-    };
+    /** Remote ID: where the drone pilot is standing */
+    operatorPosition?: { lat: number; lng: number };
+    operatorId?: string;
     threatScore?: {
       total: number;
       level: 'low' | 'medium' | 'high' | 'critical';
@@ -53,21 +43,6 @@ export interface Asset {
       primaryFactor: string;
     };
   };
-}
-
-export interface Threat {
-  id: string;
-  name: string;
-  type: 'missile' | 'aircraft' | 'vehicle' | 'explosive';
-  severity: 'low' | 'medium' | 'high' | 'critical';
-  position: {
-    lat: number;
-    lng: number;
-  };
-  targetId?: string;
-  estimatedImpact: number;
-  status: 'detected' | 'tracking' | 'intercepted' | 'impacted';
-  metadata?: Record<string, any>;
 }
 
 export interface Alert {
@@ -79,8 +54,8 @@ export interface Alert {
   acknowledged: boolean;
   acknowledgedBy?: string;
   acknowledgedAt?: number;
+  ackReason?: string;
   relatedAssetId?: string;
-  relatedThreatId?: string;
   relatedGeofenceId?: string;
 }
 
@@ -92,12 +67,4 @@ export interface Geofence {
   radius?: number;
   alertOnEntry: boolean;
   alertOnExit: boolean;
-}
-
-export interface Message {
-  id: string;
-  sender: string;
-  content: string;
-  timestamp: number;
-  type: 'text' | 'alert' | 'command';
 }

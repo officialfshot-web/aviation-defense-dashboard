@@ -1,78 +1,100 @@
-# ✈️ Aviation Defense Dashboard
+# Aviation Defense Dashboard
 
-**Real-time C-UAS / base security tactical dashboard.**
-Track live aircraft, draw geofences, score threats, and manage alerts on an interactive military-style map.
+A counter-UAS prototype for base security operators. It fuses live ADS-B traffic with FAA Remote ID drone broadcasts, separates cooperative traffic from tracks of interest, scores each track with an explainable model, and supports the operator from alert to logged incident and a Cursor-on-Target export for ATAK.
 
-<p align="center">
-  <a href="https://aviation-defense-dashboard.vercel.app/" target="_blank">
-    <img src="https://img.shields.io/badge/🚀_LIVE_DEMO-Click_to_Launch-00C7B7?style=for-the-badge&logo=vercel&logoColor=white" alt="Live Demo" />
-  </a>
-</p>
+This is a research prototype built on public data. It is not an operational system and makes no claim of one. See [Limitations](#limitations).
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Next.js-16-black?logo=next.js" alt="Next.js" />
-  <img src="https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white" alt="TypeScript" />
-  <img src="https://img.shields.io/badge/Tailwind_CSS-4-38B2AC?logo=tailwind-css&logoColor=white" alt="Tailwind CSS" />
-  <img src="https://img.shields.io/badge/Prisma-5-2D3748?logo=prisma&logoColor=white" alt="Prisma" />
-  <img src="https://img.shields.io/badge/Leaflet-1.9-199900?logo=leaflet&logoColor=white" alt="Leaflet" />
-  <img src="https://img.shields.io/badge/License-MIT-green" alt="License" />
-</p>
+## The problem it works on
 
----
+Around any base, almost every aircraft is ordinary traffic that air traffic control already knows about. A screen that flags all of it buries the one track that matters. The design goal is the opposite: a quiet picture by default, and a loud, explained alert when something non-cooperative approaches a protected zone.
 
-## 🎯 What it does
+## What it does
 
-- 🛩️ **Live aircraft feed** — real-time positions, altitude, speed, heading, and callsign data
-- 🗺️ **Interactive tactical map** — dark, satellite, street, and terrain basemap layers
-- 🚧 **Custom geofences & POIs** — draw restricted zones and drop points of interest with a click
-- ⚠️ **Automated threat detection** — threat scoring, predicted paths, and severity-based alerts
-- 🔔 **Alert panel** — acknowledge, clear, and export incidents
-- 📸 **Aircraft detail cards** — photos, classification, registration, operator, and nearest airport info
-- 📄 **Incident report export** — download JSON reports for post-event analysis
+| Step | How |
+|------|-----|
+| Detect | ADS-B from [ADSB.lol](https://adsb.lol/) every 10 s. Remote ID messages from any receiver that POSTs to `/api/remote-id` |
+| Separate | A track is **cooperative** when it broadcasts a callsign and an ATC-assigned squawk (not 1200 VFR, not 7500/7600/7700). Cooperative traffic is dimmed, scored no higher than low, and never alerts on zone entry |
+| Score | Six weighted factors: proximity to the nearest zone boundary, low-and-slow signature, projected zone entry within 5 min, loitering, abrupt maneuvering, anonymity. The UI shows every factor and the one that drives the score |
+| Alert | Zone entry or projected entry by a track of interest, and any emergency squawk. Drones and the base perimeter escalate to critical. Each situation is one alert across polls, not a new alert every 10 s |
+| Respond | Acknowledge with a reason (known traffic, false alarm, investigating, escalated) recorded with the operator name and time. Per-track timeline. Log an incident to the database. Export the track as a Cursor-on-Target event for ATAK or WinTAK |
+| Locate the pilot | Remote ID broadcasts the control station position. The map draws the pilot and links it to the drone |
 
-## 🚀 Try it live
+## Demo scenario
 
-**👉 [https://aviation-defense-dashboard.vercel.app/](https://aviation-defense-dashboard.vercel.app/)**
+**Data → Demo scenario** plays a deterministic three-minute recording with no network needed: a real ADS-B snapshot of 44 aircraft over San Antonio, dead-reckoned forward, plus one scripted Remote ID quadcopter.
 
-No install required — open the link and watch the sector in real time.
+1. **0:00** About 40 aircraft on the scope, almost all of them cooperative. Alerts stay quiet.
+2. **0:15** A Remote ID drone appears 7 km south-southeast, at 90 m and 39 kn, heading for the base. Its pilot appears 300 m behind the launch point. Warnings fire: inside restricted airspace, projected to enter the base perimeter within 5 min.
+   The drone scores critical (about 85/100) from the start: low and slow, inside restricted airspace, on a path into the perimeter.
+3. **~0:55** Entry is under a minute away, so the alert escalates to critical.
+4. **~1:55** The drone crosses the base perimeter, which raises a critical alert.
+5. The operator acknowledges it with a reason, opens the timeline, clicks **Center on pilot**, exports CoT and logs the incident.
 
-## 🛠️ Tech Stack
+Space pauses the scenario clock. **Restart** replays it identically.
 
-| Layer | Tech |
-|-------|------|
-| Framework | [Next.js 16](https://nextjs.org/) + React 19 |
-| Language | [TypeScript](https://www.typescriptlang.org/) |
-| Styling | [Tailwind CSS v4](https://tailwindcss.com/) |
-| Database | [Prisma](https://www.prisma.io/) + SQLite |
-| Map | [Leaflet](https://leafletjs.com/) + [React Leaflet](https://react-leaflet.js.org/) |
-| Aircraft Data | [ADSB.lol](https://adsb.lol/) API |
+## Architecture
 
-## 🏃 Getting Started
-
-```bash
-# 1. Clone the repo
-git clone https://github.com/officialfshot-web/aviation-defense-dashboard.git
-cd aviation-defense-dashboard
-
-# 2. Install dependencies
-npm install
-
-# 3. Set up the environment and database
-cp .env.example .env
-npx prisma migrate dev
-
-# 4. Start the dev server
-npm run dev
+```mermaid
+flowchart LR
+  A[ADSB.lol API] -->|/api/aircraft, 10 s cache| C
+  R[Remote ID receiver<br/>ESP32 / SDR] -->|POST /api/remote-id| RI[(In-memory<br/>latest per UAS)]
+  RI --> C
+  S[Recorded scenario<br/>src/data] --> C
+  C[Track builder<br/>realtime.ts / remoteId.ts] --> T[Threat scoring<br/>threatScoring.ts]
+  T --> G[Alert rules<br/>threatIntel.ts]
+  G -->|POST /api/alerts| DB[(SQLite via Prisma<br/>alerts, acks, incidents)]
+  T --> UI[Map + operator UI<br/>page.tsx, TacticalMap.tsx]
+  DB --> UI
+  UI --> X[CoT export<br/>cot.ts]
+  UI --> I[Incident log<br/>/api/incidents]
 ```
 
-Open [http://localhost:3000](http://localhost:3000) in your browser.
+### Remote ID ingest
 
-## 📦 Deploy your own
+Any receiver that decodes ASTM F3411 broadcasts can feed the dashboard:
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/officialfshot-web/aviation-defense-dashboard&env=DATABASE_URL)
+```bash
+curl -X POST http://localhost:3000/api/remote-id \
+  -H "Content-Type: application/json" \
+  -d '{"uasId":"1581F5FJD239C001","operatorId":"FA3XXXXXXX","lat":29.45,"lng":-98.47,"altitudeM":90,"speedMps":12,"heading":210,"operatorLat":29.46,"operatorLng":-98.46,"timestamp":1767225600000}'
+```
 
-Set `DATABASE_URL` during setup. For a quick demo, use `file:/tmp/dev.db` (alerts won't persist between restarts). For production, use Vercel Postgres or a managed database.
+The endpoint validates every field and caps both batch size and track count. Messages older than 30 s drop out.
 
-## 📜 License
+## Run it
+
+```bash
+npm install
+cp .env.example .env
+npx prisma migrate deploy
+npm run dev        # http://localhost:3000
+npm test           # scoring, alert rules, Remote ID validation, scenario, CoT
+```
+
+## Tech
+
+Next.js 16, React 19, TypeScript, Tailwind CSS 4, Leaflet, Prisma with SQLite, Vitest.
+
+## Limitations
+
+- **ADS-B only sees cooperative aircraft.** Most small drones do not transmit it. Without Remote ID, radar or RF detection, a non-compliant drone is invisible to this system.
+- **Remote ID is self-reported.** A drone can broadcast false data or nothing at all. A real system cross-checks it against radar or RF.
+- **No IFF.** "Cooperative" means talking to ATC, not friendly. Nothing is ever marked friend or hostile.
+- **Zones are 2D circles** with no altitude floor or ceiling, and they are not real airspace data.
+- **Prediction is straight-line dead reckoning** over 5 minutes, with no turn or intent modeling.
+- **Score weights are hand-set**, not trained or validated against labeled incidents.
+- **Aircraft photos** come from Wikimedia by type, not this airframe.
+- **The Remote ID store is in memory**, so it works on a single server instance only. There is no authentication or role-based access.
+- **CoT is a file export**, not a live stream to a TAK Server.
+
+## Next steps
+
+- Stream CoT to a TAK Server over TLS
+- Use FAA airspace and TFR data for zones, with altitude bands
+- Add an ESP32 Remote ID receiver firmware and a reference build
+- Calibrate scoring weights against labeled tracks
+- Add operator authentication and a write-once audit log
+
+## License
 
 [MIT](./LICENSE)

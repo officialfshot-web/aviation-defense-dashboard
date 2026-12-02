@@ -14,7 +14,7 @@ const cache = new Map<string, { data: RouteInfo; timestamp: number }>();
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
 function parseRouteResponse(callsign: string, payload: unknown): RouteInfo {
-  const raw = payload as any;
+  const raw = payload as { route?: unknown; route_airports?: unknown; _airports?: unknown } | null;
 
   // ADSB.lol commonly returns: { "_airports": [...], "airport_count": 2, "callsign": "...", "route": "KORD-KLAX", "route_airports": ["KORD", "KLAX"] }
   const routeString = raw?.route && typeof raw.route === 'string' ? raw.route : null;

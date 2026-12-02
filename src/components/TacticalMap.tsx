@@ -4,71 +4,55 @@ import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { forward as mgrsForward } from 'mgrs';
-import { Asset, Threat, Geofence } from '@/types/tactical';
+import { Asset, Geofence } from '@/types/tactical';
 import { PredictedPath } from '@/lib/threatIntel';
-import { getAssetIcon, getThreatIcon } from '@/lib/militarySymbols';
-import { getMilStd2525DIcon } from '@/lib/milstd2525';
 import { getAircraftTypeName } from '@/lib/aircraftTypes';
 
-function getBasemapUrl(basemap: Basemap): string {
-  switch (basemap) {
-    case 'satellite':
-      return 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
-    case 'street':
-      return 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
-    case 'terrain':
-      return 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png';
-    case 'dark':
-    default:
-      return 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
-  }
-}
+// Leaflet draws in raw SVG/HTML strings, so it needs literal colors (mirrors globals.css)
+export const MAP_COLORS = {
+  critical: '#e5484d',
+  high: '#e8913a',
+  medium: '#cdb35e',
+  low: '#a3a8b0',
+  accent: '#5ec2c6',
+  text: '#e6e8eb',
+  muted: '#6c717a',
+  surface: '#15171a',
+};
 
-function getBasemapAttribution(basemap: Basemap): string {
-  switch (basemap) {
-    case 'satellite':
-      return '&copy; Esri';
-    case 'street':
-      return '&copy; OpenStreetMap contributors';
-    case 'terrain':
-      return '&copy; OpenStreetMap contributors, SRTM';
-    case 'dark':
-    default:
-      return '&copy; OpenStreetMap contributors &copy; CARTO';
-  }
-}
-
-function getBasemapMaxZoom(basemap: Basemap): number {
-  switch (basemap) {
-    case 'satellite':
-      return 18;
-    case 'terrain':
-      return 17;
-    case 'street':
-    case 'dark':
-    default:
-      return 19;
-  }
-}
-
-function getBasemapSubdomains(basemap: Basemap): string {
-  switch (basemap) {
-    case 'dark':
-      return 'abcd'; // CARTO
-    case 'satellite':
-      return 'abc'; // Esri (url has no {s}, but keep consistent)
-    case 'street':
-    case 'terrain':
-    default:
-      return 'abc'; // OSM / OpenTopoMap
-  }
-}
+const BASEMAPS: Record<Basemap, { url: string; attribution: string; maxZoom: number; subdomains: string }> = {
+  // CARTO dark tiles now watermark "API key required"; Esri's dark canvas is keyless
+  dark: {
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+    attribution: '&copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors',
+    maxZoom: 16,
+    subdomains: 'abc',
+  },
+  satellite: {
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: '&copy; Esri',
+    maxZoom: 18,
+    subdomains: 'abc',
+  },
+  street: {
+    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap contributors',
+    maxZoom: 19,
+    subdomains: 'abc',
+  },
+  terrain: {
+    url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap contributors, SRTM',
+    maxZoom: 17,
+    subdomains: 'abc',
+  },
+};
 
 function latLngToMgrs(lat: number, lng: number): string {
   try {
     return mgrsForward([lng, lat]);
   } catch {
-    return '---';
+    return '—';
   }
 }
 
@@ -76,7 +60,6 @@ export type Basemap = 'dark' | 'satellite' | 'street' | 'terrain';
 
 interface TacticalMapProps {
   assets: Asset[];
-  threats: Threat[];
   geofences?: Geofence[];
   predictedPaths?: PredictedPath[];
   pois?: { id: string; lat: number; lng: number; label: string }[];
@@ -89,56 +72,58 @@ interface TacticalMapProps {
   showTracks?: boolean;
   showPredictedPaths?: boolean;
   followAssetId?: string | null;
+  selectedId?: string | null;
   onAssetClick?: (asset: Asset) => void;
-  onThreatClick?: (threat: Threat) => void;
   onMapClick?: (lat: number, lng: number) => void;
   onMapRightClick?: (lat: number, lng: number) => void;
   onPoiClick?: (poi: { id: string; lat: number; lng: number; label: string }) => void;
 }
 
-export default function TacticalMap({ assets, threats, geofences = [], predictedPaths = [], pois = [], focusPosition, baseLocation, basemap = 'dark', aircraftImageMap = {}, classificationMap = {}, trackHistory = {}, showTracks = true, showPredictedPaths = true, followAssetId = null, onAssetClick, onThreatClick, onMapClick, onMapRightClick, onPoiClick }: TacticalMapProps) {
+function baseZoom(radiusKm: number) {
+  return Math.max(9, 14 - Math.log2(radiusKm / 5));
+}
+
+export default function TacticalMap({ assets, geofences = [], predictedPaths = [], pois = [], focusPosition, baseLocation, basemap = 'dark', aircraftImageMap = {}, classificationMap = {}, trackHistory = {}, showTracks = true, showPredictedPaths = true, followAssetId = null, selectedId = null, onAssetClick, onMapClick, onMapRightClick, onPoiClick }: TacticalMapProps) {
   const mapContainer = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map | null>(null);
   const assetLayer = useRef<L.LayerGroup | null>(null);
-  const threatLayer = useRef<L.LayerGroup | null>(null);
+  const operatorLayer = useRef<L.LayerGroup | null>(null);
   const geofenceLayer = useRef<L.LayerGroup | null>(null);
   const pathLayer = useRef<L.LayerGroup | null>(null);
   const poiLayer = useRef<L.LayerGroup | null>(null);
   const trackLayer = useRef<L.LayerGroup | null>(null);
   const tileLayer = useRef<L.TileLayer | null>(null);
+  // The click handler is bound once at init, so read the latest callback through a ref
+  const onMapClickRef = useRef(onMapClick);
+  useEffect(() => {
+    onMapClickRef.current = onMapClick;
+  }, [onMapClick]);
   const [cursor, setCursor] = useState<{ lat: number; lng: number } | null>(null);
 
   useEffect(() => {
     if (!mapContainer.current || map.current) return;
 
-    const initialMaxZoom = getBasemapMaxZoom(basemap);
-    const initialCenter = baseLocation ? [baseLocation.lat, baseLocation.lng] as [number, number] : [29.4241, -98.4936] as [number, number];
-    const initialZoom = baseLocation ? Math.max(9, 14 - Math.log2(baseLocation.radiusKm / 5)) : 12;
-    map.current = L.map(mapContainer.current, { maxZoom: initialMaxZoom }).setView(initialCenter, initialZoom);
-    tileLayer.current = L.tileLayer(getBasemapUrl(basemap), {
-      attribution: getBasemapAttribution(basemap),
-      subdomains: getBasemapSubdomains(basemap),
-      maxZoom: initialMaxZoom,
-      maxNativeZoom: initialMaxZoom,
+    const cfg = BASEMAPS[basemap];
+    const initialCenter: [number, number] = baseLocation ? [baseLocation.lat, baseLocation.lng] : [29.4241, -98.4936];
+    const initialZoom = baseLocation ? baseZoom(baseLocation.radiusKm) : 12;
+    map.current = L.map(mapContainer.current, { maxZoom: cfg.maxZoom }).setView(initialCenter, initialZoom);
+    tileLayer.current = L.tileLayer(cfg.url, {
+      attribution: cfg.attribution,
+      subdomains: cfg.subdomains,
+      maxZoom: cfg.maxZoom,
+      maxNativeZoom: cfg.maxZoom,
     }).addTo(map.current);
 
-    map.current.on('mousemove', (e: L.LeafletMouseEvent) => {
-      setCursor({ lat: e.latlng.lat, lng: e.latlng.lng });
-    });
+    map.current.on('mousemove', (e: L.LeafletMouseEvent) => setCursor({ lat: e.latlng.lat, lng: e.latlng.lng }));
     map.current.on('mouseout', () => setCursor(null));
+    map.current.on('click', (e: L.LeafletMouseEvent) => onMapClickRef.current?.(e.latlng.lat, e.latlng.lng));
 
-    assetLayer.current = L.layerGroup().addTo(map.current);
-    threatLayer.current = L.layerGroup().addTo(map.current);
     geofenceLayer.current = L.layerGroup().addTo(map.current);
+    trackLayer.current = L.layerGroup().addTo(map.current);
     pathLayer.current = L.layerGroup().addTo(map.current);
     poiLayer.current = L.layerGroup().addTo(map.current);
-    trackLayer.current = L.layerGroup().addTo(map.current);
-
-    if (onMapClick) {
-      map.current.on('click', (e: L.LeafletMouseEvent) => {
-        onMapClick(e.latlng.lat, e.latlng.lng);
-      });
-    }
+    operatorLayer.current = L.layerGroup().addTo(map.current);
+    assetLayer.current = L.layerGroup().addTo(map.current);
 
     return () => {
       map.current?.remove();
@@ -146,26 +131,16 @@ export default function TacticalMap({ assets, threats, geofences = [], predicted
     };
   }, []);
 
-  // Pan to focus position when it changes
   useEffect(() => {
     if (!map.current || !focusPosition) return;
-    map.current.setView([focusPosition.lat, focusPosition.lng], 14, {
-      animate: true,
-      duration: 1,
-    });
+    map.current.setView([focusPosition.lat, focusPosition.lng], 14, { animate: true, duration: 1 });
   }, [focusPosition]);
 
-  // Pan to base location when it changes
   useEffect(() => {
     if (!map.current || !baseLocation) return;
-    const zoom = Math.max(9, 14 - Math.log2(baseLocation.radiusKm / 5));
-    map.current.setView([baseLocation.lat, baseLocation.lng], zoom, {
-      animate: true,
-      duration: 1,
-    });
+    map.current.setView([baseLocation.lat, baseLocation.lng], baseZoom(baseLocation.radiusKm), { animate: true, duration: 1 });
   }, [baseLocation]);
 
-  // Follow selected asset on map
   useEffect(() => {
     if (!map.current || !followAssetId) return;
     const asset = assets.find(a => a.id === followAssetId || a.metadata?.icao24 === followAssetId);
@@ -173,26 +148,20 @@ export default function TacticalMap({ assets, threats, geofences = [], predicted
     map.current.panTo([asset.position.lat, asset.position.lng], { animate: true, duration: 0.8 });
   }, [assets, followAssetId]);
 
-  // Update basemap when prop changes
   useEffect(() => {
     if (!map.current) return;
-    const maxZoom = getBasemapMaxZoom(basemap);
-    if (tileLayer.current) {
-      map.current.removeLayer(tileLayer.current);
-    }
-    tileLayer.current = L.tileLayer(getBasemapUrl(basemap), {
-      attribution: getBasemapAttribution(basemap),
-      subdomains: getBasemapSubdomains(basemap),
-      maxZoom,
-      maxNativeZoom: maxZoom,
+    const cfg = BASEMAPS[basemap];
+    if (tileLayer.current) map.current.removeLayer(tileLayer.current);
+    tileLayer.current = L.tileLayer(cfg.url, {
+      attribution: cfg.attribution,
+      subdomains: cfg.subdomains,
+      maxZoom: cfg.maxZoom,
+      maxNativeZoom: cfg.maxZoom,
     }).addTo(map.current);
-    map.current.setMaxZoom(maxZoom);
-    if (map.current.getZoom() > maxZoom) {
-      map.current.setZoom(maxZoom);
-    }
+    map.current.setMaxZoom(cfg.maxZoom);
+    if (map.current.getZoom() > cfg.maxZoom) map.current.setZoom(cfg.maxZoom);
   }, [basemap]);
 
-  // Right-click handler
   useEffect(() => {
     if (!map.current || !onMapRightClick) return;
     const handler = (e: L.LeafletMouseEvent) => {
@@ -205,32 +174,42 @@ export default function TacticalMap({ assets, threats, geofences = [], predicted
     };
   }, [onMapRightClick]);
 
-  function getAssetIconWithImage(asset: Asset, imageUrl?: string | null, classification?: string | null): L.DivIcon {
-    const callsign = asset.metadata?.callsign || asset.name;
-    const alt = asset.position.altitude ? `${Math.round(asset.position.altitude)}m` : '';
+  function getAssetMarker(asset: Asset, imageUrl: string | null | undefined, classification: string | null, selected: boolean): L.DivIcon {
+    const callsign = asset.metadata?.callsign?.trim() || asset.name;
+    const alt = asset.position.altitude ? `${Math.round(asset.position.altitude).toLocaleString('en-US')} m` : '';
     const clsShort = classification ? classification[0].toUpperCase() : '';
     const score = asset.metadata?.threatScore;
-    const threatLevel = score?.level || 'low';
-    const threatColor = threatLevel === 'critical' ? '#ff3333'
-      : threatLevel === 'high' ? '#ff9900'
-      : threatLevel === 'medium' ? '#ffff00'
-      : '#00ff00';
-    const classificationColor = classification === 'military' ? '#ff3333'
-      : classification === 'helicopter' ? '#ff9900'
-      : classification === 'cargo' ? '#ffff00'
-      : classification === 'commercial' ? '#00ff00'
-      : '#00ff00';
-    const scoreBadge = score && score.total > 0 ? `<span style="margin-left:4px;padding:0 3px;background:${threatColor};color:#000;font-size:8px;border-radius:2px;">${score.total}</span>` : '';
-    const label = `${callsign}${alt ? ' · ' + alt : ''}${clsShort ? ' · ' + clsShort : ''}${scoreBadge}`;
-    const markerHtml = imageUrl
-      ? `<div style="position:relative;width:26px;height:26px;border-radius:50%;border:2px solid ${classificationColor};overflow:hidden;background:#000;box-shadow:0 0 4px ${threatColor};"><img src="${imageUrl}" style="width:100%;height:100%;object-fit:cover;" loading="lazy" onerror="this.style.display='none'" /><div style="position:absolute;inset:-4px;border-radius:50%;border:2px solid ${threatColor};pointer-events:none;"></div></div>`
-      : `<div style="position:relative;width:26px;height:26px;border-radius:50%;border:2px solid ${classificationColor};background:#000;box-shadow:0 0 4px ${threatColor};display:flex;align-items:center;justify-content:center;color:${classificationColor};font-size:12px;font-weight:bold;">${clsShort || 'A'}<div style="position:absolute;inset:-4px;border-radius:50%;border:2px solid ${threatColor};pointer-events:none;"></div></div>`;
+    const level = score?.level || 'low';
+    const ring = selected ? MAP_COLORS.accent : MAP_COLORS[level];
+    const ringWidth = selected || level !== 'low' ? 2 : 1;
+    const scoreTag = score && level !== 'low'
+      ? `<span style="color:${MAP_COLORS[level]};margin-left:6px;">${score.total}</span>`
+      : '';
+    const isDrone = asset.metadata?.source === 'Remote ID';
+    // Cooperative traffic recedes so tracks of interest read first
+    const opacity = asset.metadata?.cooperative && !selected ? 0.55 : 1;
+    const inner = isDrone
+      ? `<span style="transform:rotate(-45deg);color:${MAP_COLORS.text};font-size:9px;font-weight:600;">UAS</span>`
+      : imageUrl
+        ? `<img src="${imageUrl}" style="width:100%;height:100%;object-fit:cover;" loading="lazy" onerror="this.style.display='none'" />`
+        : `<span style="color:${MAP_COLORS.text};font-size:10px;font-weight:500;">${clsShort || '·'}</span>`;
+    const heading = `<div style="position:absolute;left:50%;top:50%;width:0;height:0;transform:rotate(${Math.round(asset.heading || 0)}deg);"><div style="position:absolute;left:-1px;top:-19px;width:2px;height:6px;border-radius:1px;background:${ring};"></div></div>`;
+    const shape = isDrone
+      ? `width:22px;height:22px;margin:1px;transform:rotate(45deg);border-radius:4px;`
+      : `width:24px;height:24px;border-radius:50%;`;
+
     return L.divIcon({
-      className: 'aircraft-marker',
-      html: `<div style="display:flex;flex-direction:column;align-items:center;">${markerHtml}<div style="margin-top:2px;padding:1px 4px;background:rgba(0,0,0,0.7);border:1px solid ${threatColor};color:${threatColor};font-size:9px;font-family:monospace;white-space:nowrap;border-radius:2px;">${label}</div></div>`,
-      iconSize: [26, 40],
-      iconAnchor: [13, 13],
-      popupAnchor: [0, -13],
+      className: 'map-icon',
+      html: `<div style="display:flex;flex-direction:column;align-items:center;font-family:var(--font-plex-mono),monospace;opacity:${opacity};">
+        <div style="position:relative;width:24px;height:24px;">
+          <div style="${shape}box-shadow:0 0 0 ${ringWidth}px ${ring};overflow:hidden;background:${MAP_COLORS.surface};display:flex;align-items:center;justify-content:center;">${inner}</div>
+          ${heading}
+        </div>
+        <div style="margin-top:4px;padding:1px 6px;background:rgba(14,15,17,0.85);border-radius:4px;color:${MAP_COLORS.text};font-size:10px;line-height:16px;white-space:nowrap;">${callsign}${alt ? `<span style="color:${MAP_COLORS.low};margin-left:6px;">${alt}</span>` : ''}${scoreTag}</div>
+      </div>`,
+      iconSize: [24, 44],
+      iconAnchor: [12, 12],
+      popupAnchor: [0, -12],
     });
   }
 
@@ -243,25 +222,26 @@ export default function TacticalMap({ assets, threats, geofences = [], predicted
       const imageUrl = aircraftImageMap[icao24];
       const classification = classificationMap[icao24] || asset.metadata?.classification || null;
       const score = asset.metadata?.threatScore;
-      const scoreText = score ? `<br/><strong>THREAT SCORE:</strong> ${score.total}/100 (${score.level})<br/>Primary: ${score.primaryFactor}` : '';
-      
-      // Use MIL-STD-2525D icon if available, otherwise fall back to custom icon
-      const icon = asset.milStd2525D 
-        ? getMilStd2525DIcon(asset)
-        : getAssetIconWithImage(asset, imageUrl, classification);
-      
-      const sidcText = asset.milStd2525D?.sidc ? `<br/><strong>SIDC:</strong> ${asset.milStd2525D.sidc}` : '';
-      const echelonText = asset.milStd2525D?.echelon ? `<br/><strong>Echelon:</strong> ${asset.milStd2525D.echelon}` : '';
-      
-      const marker = L.marker([asset.position.lat, asset.position.lng], {
-        icon,
-      }).bindPopup(`<strong>${asset.name}</strong><br/>Type: ${getAircraftTypeName(asset.metadata?.aircraftType)}<br/>Category: ${asset.category}<br/>Classification: ${classification || 'unknown'}<br/>Status: ${asset.status}<br/>Speed: ${Math.round(asset.speed)} kn<br/>Heading: ${Math.round(asset.heading)}°${scoreText}${sidcText}${echelonText}`);
+      const selected = selectedId === asset.id;
+
+      const icon = getAssetMarker(asset, imageUrl, classification, selected);
+
+      const rows: [string, string][] = [
+        ['Source', asset.metadata?.source ?? '—'],
+        ['Type', asset.metadata?.source === 'Remote ID' ? 'Small UAS' : getAircraftTypeName(asset.metadata?.aircraftType)],
+        ['Speed', `${Math.round(asset.speed)} kn`],
+        ['Heading', `${Math.round(asset.heading)}°`],
+      ];
+      if (score) rows.push(['Threat', `${score.total}/100 · ${score.level}`]);
+
+      const interest = asset.metadata?.cooperative ? 0 : 500;
+      const marker = L.marker([asset.position.lat, asset.position.lng], { icon, zIndexOffset: selected ? 1000 : interest })
+        .bindPopup(popupHtml(asset.name, rows));
       if (onAssetClick) marker.on('click', () => onAssetClick(asset));
       marker.addTo(assetLayer.current!);
     });
-  }, [assets, aircraftImageMap, classificationMap]);
+  }, [assets, aircraftImageMap, classificationMap, selectedId]);
 
-  // Render track history trails
   useEffect(() => {
     if (!map.current || !trackLayer.current) return;
     trackLayer.current.clearLayers();
@@ -269,79 +249,96 @@ export default function TacticalMap({ assets, threats, geofences = [], predicted
 
     Object.entries(trackHistory).forEach(([icao24, points]) => {
       if (points.length < 2) return;
-      const latLngs = points.map(p => [p.lat, p.lng] as L.LatLngExpression);
-      L.polyline(latLngs, {
-        color: '#00ff00',
+      L.polyline(points.map(p => [p.lat, p.lng] as L.LatLngExpression), {
+        color: MAP_COLORS.accent,
         weight: 2,
-        opacity: 0.4,
-        dashArray: '4, 6',
-      }).bindPopup(`Track history: ${icao24}`).addTo(trackLayer.current!);
+        opacity: 0.55,
+      }).bindPopup(`Track history · ${icao24}`).addTo(trackLayer.current!);
     });
   }, [trackHistory, showTracks]);
 
+  // Remote ID broadcasts where the pilot stands: draw it and link it to the drone
   useEffect(() => {
-    if (!map.current || !threatLayer.current) return;
-    threatLayer.current.clearLayers();
+    if (!map.current || !operatorLayer.current) return;
+    operatorLayer.current.clearLayers();
 
-    threats.forEach(threat => {
-      const marker = L.marker([threat.position.lat, threat.position.lng], {
-        icon: getThreatIcon(threat),
-      }).bindPopup(`<strong>THREAT</strong><br/>Name: ${threat.name}<br/>Type: ${threat.type}<br/>Severity: ${threat.severity}<br/>Status: ${threat.status}<br/>Impact: ${threat.estimatedImpact}%`);
-      if (onThreatClick) marker.on('click', () => onThreatClick(threat));
-      marker.addTo(threatLayer.current!);
+    assets.forEach(asset => {
+      const op = asset.metadata?.operatorPosition;
+      if (!op) return;
+      L.polyline([[op.lat, op.lng], [asset.position.lat, asset.position.lng]], {
+        color: MAP_COLORS.text,
+        weight: 1,
+        opacity: 0.5,
+        dashArray: '1 5',
+        interactive: false,
+      }).addTo(operatorLayer.current!);
+      L.marker([op.lat, op.lng], {
+        icon: L.divIcon({
+          className: 'map-icon',
+          html: `<div style="display:flex;flex-direction:column;align-items:center;font-family:var(--font-plex-mono),monospace;">
+            <svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="${MAP_COLORS.surface}" stroke="${MAP_COLORS.text}" stroke-width="1.5"/><circle cx="8" cy="8" r="2" fill="${MAP_COLORS.text}"/></svg>
+            <div style="margin-top:2px;padding:0 6px;background:rgba(14,15,17,0.85);border-radius:4px;color:${MAP_COLORS.low};font-size:10px;line-height:16px;white-space:nowrap;">Pilot</div>
+          </div>`,
+          iconSize: [16, 34],
+          iconAnchor: [8, 8],
+        }),
+      }).bindPopup(popupHtml('Remote ID operator', [
+        ['Drone', asset.name],
+        ['Operator ID', asset.metadata?.operatorId ?? 'not broadcast'],
+        ['Position', `${op.lat.toFixed(5)}, ${op.lng.toFixed(5)}`],
+      ])).addTo(operatorLayer.current!);
     });
-  }, [threats]);
+  }, [assets]);
 
-  // Update geofences on map
   useEffect(() => {
     if (!map.current || !geofenceLayer.current) return;
     geofenceLayer.current.clearLayers();
 
-    // Base marker
     if (baseLocation) {
       L.marker([baseLocation.lat, baseLocation.lng], {
         icon: L.divIcon({
-          className: 'base-marker',
-          html: `<svg width="20" height="20" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8" fill="none" stroke="#ff3333" stroke-width="2"/><circle cx="10" cy="10" r="3" fill="#ff3333"/><path d="M10 2 L10 18 M2 10 L18 10" stroke="#ff3333" stroke-width="1" stroke-opacity="0.5"/></svg>`,
+          className: 'map-icon',
+          html: `<svg width="20" height="20" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7" fill="none" stroke="${MAP_COLORS.text}" stroke-width="1.5"/><circle cx="10" cy="10" r="2" fill="${MAP_COLORS.text}"/></svg>`,
           iconSize: [20, 20],
           iconAnchor: [10, 10],
         }),
-      }).bindPopup(`<strong>BASE</strong><br/>${baseLocation.name}<br/>Lat: ${baseLocation.lat.toFixed(4)}<br/>Lng: ${baseLocation.lng.toFixed(4)}`).addTo(geofenceLayer.current!);
+      }).bindPopup(popupHtml(baseLocation.name, [
+        ['Lat', baseLocation.lat.toFixed(4)],
+        ['Lng', baseLocation.lng.toFixed(4)],
+      ])).addTo(geofenceLayer.current!);
     }
 
     geofences.forEach(geofence => {
-      if (geofence.type === 'circle' && geofence.radius) {
-        const center = geofence.coordinates[0];
-        const isBasePerimeter = geofence.name === 'BASE PERIMETER';
-        const isRestricted = geofence.name === 'RESTRICTED AIRSPACE';
-        const color = isBasePerimeter ? '#ff3333' : isRestricted ? '#ff9900' : '#ff6600';
-        const fillOpacity = isBasePerimeter ? 0.15 : 0.08;
-        const dashArray = isRestricted ? '10, 10' : undefined;
+      if (geofence.type !== 'circle' || !geofence.radius) return;
+      const center = geofence.coordinates[0];
+      const isPerimeter = geofence.id.startsWith('base-inner-');
+      const isRestricted = geofence.id.startsWith('base-outer-');
+      const color = isPerimeter ? MAP_COLORS.critical : MAP_COLORS.high;
 
-        L.circle([center[1], center[0]], {
-          radius: geofence.radius,
-          color,
-          weight: isBasePerimeter ? 3 : 2,
-          fillColor: color,
-          fillOpacity,
-          dashArray,
-        }).bindPopup(`<strong>${geofence.name}</strong><br/>Radius: ${Math.round(geofence.radius / 1000)}km<br/>Restricted Zone`).addTo(geofenceLayer.current!);
+      L.circle([center[1], center[0]], {
+        radius: geofence.radius,
+        color,
+        weight: isPerimeter ? 2 : 1.5,
+        opacity: isPerimeter ? 0.9 : 0.7,
+        fillColor: color,
+        fillOpacity: isPerimeter ? 0.08 : 0.04,
+        dashArray: isRestricted ? '6 6' : undefined,
+      }).bindPopup(popupHtml(geofence.name, [['Radius', `${(geofence.radius / 1000).toFixed(1)} km`]]))
+        .addTo(geofenceLayer.current!);
 
-        // Add a small label marker at the top of the ring
-        const labelLat = center[1] + (geofence.radius / 111000);
-        L.marker([labelLat, center[0]], {
-          icon: L.divIcon({
-            className: 'geofence-label',
-            html: `<div style="color:${color};font-size:9px;font-family:monospace;font-weight:bold;text-shadow:0 0 2px #000;white-space:nowrap;">${geofence.name}</div>`,
-            iconSize: [120, 12],
-            iconAnchor: [60, 6],
-          }),
-        }).addTo(geofenceLayer.current!);
-      }
+      const labelLat = center[1] + geofence.radius / 111000;
+      L.marker([labelLat, center[0]], {
+        interactive: false,
+        icon: L.divIcon({
+          className: 'map-icon',
+          html: `<div style="transform:translate(-50%,-100%);display:inline-block;padding:0 4px;color:${color};font-size:10px;font-weight:500;white-space:nowrap;text-shadow:0 0 3px #0e0f11,0 0 3px #0e0f11;">${geofence.name}</div>`,
+          iconSize: [0, 0],
+          iconAnchor: [0, 0],
+        }),
+      }).addTo(geofenceLayer.current!);
     });
   }, [geofences, baseLocation]);
 
-  // Update predicted paths on map
   useEffect(() => {
     if (!map.current || !pathLayer.current) return;
     pathLayer.current.clearLayers();
@@ -351,15 +348,14 @@ export default function TacticalMap({ assets, threats, geofences = [], predicted
       const points = path.positions.map(p => [p.lat, p.lng] as L.LatLngExpression);
       if (points.length < 2) return;
       L.polyline(points, {
-        color: '#ff00ff',
-        weight: 2,
-        opacity: 0.6,
-        dashArray: '5, 10',
-      }).bindPopup(`<strong>Predicted Path</strong><br/>Asset: ${path.assetId}`).addTo(pathLayer.current!);
+        color: MAP_COLORS.text,
+        weight: 1.5,
+        opacity: 0.35,
+        dashArray: '2 6',
+      }).bindPopup(`Predicted path · ${path.assetId}`).addTo(pathLayer.current!);
     });
   }, [predictedPaths, showPredictedPaths]);
 
-  // Update POIs on map
   useEffect(() => {
     if (!map.current || !poiLayer.current) return;
     poiLayer.current.clearLayers();
@@ -367,54 +363,38 @@ export default function TacticalMap({ assets, threats, geofences = [], predicted
     pois.forEach(poi => {
       const marker = L.marker([poi.lat, poi.lng], {
         icon: L.divIcon({
-          className: 'military-symbol',
-          html: `<svg width="20" height="20" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8" fill="none" stroke="#ffff00" stroke-width="2"/><text x="10" y="14" text-anchor="middle" fill="#ffff00" font-size="10">★</text></svg>`,
-          iconSize: [20, 20],
-          iconAnchor: [10, 10],
+          className: 'map-icon',
+          html: `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 1 L15 8 L8 15 L1 8 Z" fill="${MAP_COLORS.surface}" stroke="${MAP_COLORS.text}" stroke-width="1.5"/></svg>`,
+          iconSize: [16, 16],
+          iconAnchor: [8, 8],
         }),
-      }).bindPopup(`<strong>POI</strong><br/>${poi.label}<br/>Lat: ${poi.lat.toFixed(4)}<br/>Lng: ${poi.lng.toFixed(4)}`);
+      }).bindPopup(popupHtml(poi.label, [['Lat', poi.lat.toFixed(4)], ['Lng', poi.lng.toFixed(4)]]));
       if (onPoiClick) marker.on('click', () => onPoiClick(poi));
       marker.addTo(poiLayer.current!);
     });
   }, [pois]);
 
   return (
-    <div className="absolute inset-0 w-full h-full z-0">
-      <div ref={mapContainer} className="absolute inset-0 w-full h-full" />
+    <div className="absolute inset-0 z-0">
+      <div ref={mapContainer} className={`absolute inset-0 ${basemap === 'dark' ? 'basemap-dark' : ''}`} />
 
-      {/* Map Title / Info Panel */}
-      <div className="absolute top-4 left-4 tactical-panel p-4 text-[var(--foreground)] text-sm font-mono rounded-sm z-10">
-        <div className="font-bold text-base mb-2 tracking-wider border-b border-[var(--border-color)] pb-1">
-          TACTICAL SITUATION DISPLAY
-        </div>
-        <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
-          <span className="text-[var(--text-dim)]">ASSETS:</span>
-          <span className="text-right">{assets.length}</span>
-          <span className="text-[var(--text-dim)]">THREATS:</span>
-          <span className="text-right text-[var(--alert-red)]">{threats.length}</span>
-          <span className="text-[var(--text-dim)]">HIGH/CRIT:</span>
-          <span className="text-right text-[var(--alert-red)]">
-            {assets.filter(a => a.metadata?.threatScore && ['high', 'critical'].includes(a.metadata.threatScore.level)).length}
-          </span>
-          <span className="text-[var(--text-dim)]">ZONES:</span>
-          <span className="text-right">{geofences.length}</span>
-        </div>
-        <div className="mt-2 text-[10px] text-[var(--text-dim)]">CLICK MARKERS / RIGHT-CLICK MAP</div>
-      </div>
-
-      {/* Cursor Coordinates */}
-      <div className="absolute top-20 left-1/2 -translate-x-1/2 tactical-panel px-3 py-1 text-[var(--foreground)] text-xs font-mono rounded-sm z-10">
+      <div className="hidden xl:flex absolute bottom-4 left-1/2 -translate-x-1/2 z-[400] items-center gap-4 h-8 px-4 panel rounded-lg font-mono text-[11px] tabular-nums text-text-2 pointer-events-none">
         {cursor ? (
-          <div className="flex items-center gap-4">
-            <span>LAT: {cursor.lat.toFixed(5)}</span>
-            <span>LNG: {cursor.lng.toFixed(5)}</span>
-            <span>MGRS: {latLngToMgrs(cursor.lat, cursor.lng)}</span>
-          </div>
+          <>
+            <span><span className="text-text-3">Lat</span> {cursor.lat.toFixed(5)}</span>
+            <span><span className="text-text-3">Lng</span> {cursor.lng.toFixed(5)}</span>
+            <span><span className="text-text-3">MGRS</span> {latLngToMgrs(cursor.lat, cursor.lng)}</span>
+          </>
         ) : (
-          <span className="text-[var(--text-dim)]">MOVE CURSOR FOR COORDINATES</span>
+          <span className="text-text-3">Hover the map for coordinates</span>
         )}
       </div>
-
     </div>
   );
+}
+
+function popupHtml(title: string, rows: [string, string][]) {
+  return `<div style="font-weight:500;margin-bottom:4px;">${title}</div>${rows
+    .map(([k, v]) => `<div style="display:flex;justify-content:space-between;gap:16px;"><span style="color:${MAP_COLORS.muted};">${k}</span><span style="font-family:var(--font-plex-mono),monospace;">${v}</span></div>`)
+    .join('')}`;
 }

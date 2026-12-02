@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 
 // ADSB.lol API — free, unauthenticated, global ADS-B data.
 // Supports lat/lon/distance queries, which maps cleanly to our base/radius model.
-const cache = new Map<string, { data: any; timestamp: number }>();
+const cache = new Map<string, { data: unknown; timestamp: number }>();
 const CACHE_TTL_MS = 10000;
 
 export async function GET(request: Request) {

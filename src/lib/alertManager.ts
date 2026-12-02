@@ -1,6 +1,7 @@
-import { Alert } from '@/types/tactical';
+import type { Alert, Asset } from '@/types/tactical';
+import { downloadText } from './cot';
 
-// Real backend persistence via Next.js API routes
+// Persistence via Next.js API routes (Prisma + SQLite)
 
 export interface ApiAlert {
   id: string;
@@ -12,34 +13,35 @@ export interface ApiAlert {
   acknowledged: boolean;
   acknowledgedBy: string | null;
   acknowledgedAt: string | null;
+  ackReason: string | null;
   assetId: string | null;
-  threatId: string | null;
   geofenceId: string | null;
-  metadata: string | null;
-  createdAt: string;
-  updatedAt: string;
 }
+
+export const ACK_REASONS = ['Known traffic', 'False alarm', 'Investigating', 'Escalated'] as const;
+
+/** Same situation, same key: lets an alert keep its first-seen time and its acknowledgment across polls. */
+export const alertKey = (a: Pick<Alert, 'message' | 'severity'>) => `${a.message}-${a.severity}`;
 
 function apiAlertToAlert(a: ApiAlert): Alert {
   return {
     id: a.id,
     type: a.type as Alert['type'],
-    severity: a.severity as Alert['severity'],
+    severity: a.severity,
     message: a.message,
     timestamp: new Date(a.timestamp).getTime(),
     acknowledged: a.acknowledged,
     acknowledgedBy: a.acknowledgedBy || undefined,
     acknowledgedAt: a.acknowledgedAt ? new Date(a.acknowledgedAt).getTime() : undefined,
+    ackReason: a.ackReason || undefined,
+    relatedAssetId: a.assetId || undefined,
+    relatedGeofenceId: a.geofenceId || undefined,
   };
 }
 
-export async function fetchAlerts(acknowledged?: boolean, limit: number = 100): Promise<Alert[]> {
+export async function fetchAlerts(limit = 100): Promise<Alert[]> {
   try {
-    const params = new URLSearchParams();
-    if (acknowledged !== undefined) params.set('acknowledged', acknowledged.toString());
-    params.set('limit', limit.toString());
-
-    const response = await fetch(`/api/alerts?${params.toString()}`);
+    const response = await fetch(`/api/alerts?limit=${limit}`);
     if (!response.ok) throw new Error('Failed to fetch alerts');
     const data: ApiAlert[] = await response.json();
     return data.map(apiAlertToAlert);
@@ -50,27 +52,20 @@ export async function fetchAlerts(acknowledged?: boolean, limit: number = 100): 
 }
 
 export async function syncAlerts(alerts: Alert[]): Promise<Alert[]> {
+  if (alerts.length === 0) return [];
   try {
-    const payload = alerts.map(a => ({
-      id: a.id,
-      externalId: `${a.message}-${a.severity}`,
-      type: a.type,
-      severity: a.severity,
-      message: a.message,
-      timestamp: a.timestamp,
-      acknowledged: a.acknowledged,
-      acknowledgedBy: a.acknowledgedBy,
-      acknowledgedAt: a.acknowledgedAt,
-      assetId: a.relatedAssetId,
-      threatId: a.relatedThreatId,
-    }));
-
     const response = await fetch('/api/alerts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(alerts.map(a => ({
+        externalId: alertKey(a),
+        type: a.type,
+        severity: a.severity,
+        message: a.message,
+        assetId: a.relatedAssetId,
+        geofenceId: a.relatedGeofenceId,
+      }))),
     });
-
     if (!response.ok) throw new Error('Failed to sync alerts');
     const data: ApiAlert[] = await response.json();
     return data.map(apiAlertToAlert);
@@ -80,17 +75,17 @@ export async function syncAlerts(alerts: Alert[]): Promise<Alert[]> {
   }
 }
 
-export async function acknowledgeAlertBackend(alertId: string, operator: string = 'operator'): Promise<void> {
+export async function acknowledgeAlertBackend(alertId: string, operator: string, reason: string): Promise<boolean> {
   try {
     const response = await fetch('/api/alerts/acknowledge', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: alertId, operator }),
+      body: JSON.stringify({ id: alertId, operator, reason }),
     });
-
-    if (!response.ok) throw new Error('Failed to acknowledge alert');
+    return response.ok;
   } catch (error) {
     console.error('acknowledgeAlertBackend error:', error);
+    return false;
   }
 }
 
@@ -103,103 +98,48 @@ export async function clearAcknowledgedAlertsBackend(): Promise<void> {
   }
 }
 
-export function mergeAlerts(incoming: Alert[], existing: Alert[]): Alert[] {
-  const existingMap = new Map<string, Alert>();
-
-  for (const alert of existing) {
-    const key = `${alert.message}-${alert.severity}`;
-    existingMap.set(key, alert);
-  }
-
-  const merged: Alert[] = [];
-  const seen = new Set<string>();
-
-  for (const alert of incoming) {
-    const key = `${alert.message}-${alert.severity}`;
-    const existingAlert = existingMap.get(key);
-
-    if (existingAlert?.acknowledged) {
-      merged.push({ ...existingAlert, timestamp: alert.timestamp });
-    } else {
-      merged.push(alert);
-    }
-    seen.add(key);
-  }
-
-  for (const alert of existing) {
-    const key = `${alert.message}-${alert.severity}`;
-    if (!seen.has(key) && alert.acknowledged) {
-      merged.push(alert);
-      seen.add(key);
-    }
-  }
-
-  return merged.sort((a, b) => b.timestamp - a.timestamp).slice(0, 100);
-}
-
-export function playAlertSound(severity: 'critical' | 'warning' | 'info'): void {
-  if (typeof window === 'undefined') return;
-
-  try {
-    const AudioContext = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioContext) return;
-
-    const ctx = new AudioContext();
-    const oscillator = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    oscillator.connect(gain);
-    gain.connect(ctx.destination);
-
-    if (severity === 'critical') {
-      oscillator.frequency.setValueAtTime(880, ctx.currentTime);
-      oscillator.frequency.setValueAtTime(880, ctx.currentTime + 0.1);
-      oscillator.frequency.setValueAtTime(0, ctx.currentTime + 0.2);
-      oscillator.frequency.setValueAtTime(880, ctx.currentTime + 0.25);
-      oscillator.frequency.setValueAtTime(0, ctx.currentTime + 0.35);
-    } else {
-      oscillator.frequency.setValueAtTime(660, ctx.currentTime);
-    }
-
-    gain.gain.setValueAtTime(0.3, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.5);
-
-    oscillator.start(ctx.currentTime);
-    oscillator.stop(ctx.currentTime + 0.5);
-  } catch {
-    // ignore audio errors
-  }
-}
-
-export function exportIncidentReport(alerts: Alert[], assets: any[], threats: any[]): string {
-  const timestamp = new Date().toISOString();
-  const report = {
-    generatedAt: timestamp,
+export function buildIncidentReport(alerts: Alert[], assets: Asset[], operator: string, source: 'live' | 'scenario') {
+  const tracksOfInterest = assets.filter(a => !a.metadata?.cooperative);
+  return {
+    generatedAt: new Date().toISOString(),
+    operator,
+    dataSource: source === 'scenario' ? 'Recorded scenario (not live)' : 'Live ADS-B + Remote ID',
     summary: {
       totalAlerts: alerts.length,
       criticalAlerts: alerts.filter(a => a.severity === 'critical').length,
-      warningAlerts: alerts.filter(a => a.severity === 'warning').length,
-      activeAssets: assets.length,
-      activeThreats: threats.length,
+      openAlerts: alerts.filter(a => !a.acknowledged).length,
+      tracks: assets.length,
+      tracksOfInterest: tracksOfInterest.length,
     },
     alerts,
-    assets,
-    threats,
+    tracksOfInterest,
   };
-
-  return JSON.stringify(report, null, 2);
 }
 
-export function downloadIncidentReport(reportJson: string): void {
-  if (typeof window === 'undefined') return;
+export function downloadIncidentReport(report: object): void {
+  downloadText(`incident-report-${new Date().toISOString().replace(/[:.]/g, '-')}.json`, JSON.stringify(report, null, 2), 'application/json');
+}
 
-  const blob = new Blob([reportJson], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `incident-report-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+/** Saves an incident for one track to the database. Returns the incident id. */
+export async function logIncident(asset: Asset, alerts: Alert[], operator: string): Promise<string | null> {
+  const related = alerts.filter(a => a.relatedAssetId === asset.id);
+  const score = asset.metadata?.threatScore;
+  try {
+    const res = await fetch('/api/incidents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: `${asset.name} · ${asset.metadata?.source ?? 'track'}`,
+        description: `Logged by ${operator}. ${score ? `Threat score ${score.total}/100, driven by ${score.primaryFactor}.` : ''}`,
+        severity: related.some(a => a.severity === 'critical') ? 'critical' : score?.level ?? 'low',
+        assetIds: asset.id,
+        alertIds: related.map(a => a.id).join(','),
+        report: JSON.stringify({ asset, alerts: related }),
+      }),
+    });
+    if (!res.ok) return null;
+    return (await res.json()).id ?? null;
+  } catch {
+    return null;
+  }
 }

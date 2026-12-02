@@ -1,5 +1,5 @@
 import { Asset, Geofence } from '@/types/tactical';
-import { haversineDistance, predictPath } from './threatIntel';
+import { haversineDistance, distanceToZone, timeToEntry } from './threatIntel';
 
 export interface ThreatScoreFactors {
   [key: string]: number;
@@ -27,12 +27,11 @@ function normalize(value: number, min: number, max: number): number {
   return Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
 }
 
+// Distance to the nearest zone boundary (0 = inside), not to its center
 function proximityToGeofence(asset: Asset, geofences: Geofence[]): { distanceM: number; geofence: Geofence } | null {
   let nearest: { distanceM: number; geofence: Geofence } | null = null;
   for (const geofence of geofences) {
-    const centerLat = geofence.coordinates[0][1];
-    const centerLng = geofence.coordinates[0][0];
-    const distance = haversineDistance(asset.position.lat, asset.position.lng, centerLat, centerLng);
+    const distance = distanceToZone(asset.position.lat, asset.position.lng, geofence);
     if (!nearest || distance < nearest.distanceM) {
       nearest = { distanceM: distance, geofence };
     }
@@ -40,20 +39,17 @@ function proximityToGeofence(asset: Asset, geofences: Geofence[]): { distanceM: 
   return nearest;
 }
 
-function willEnterGeofence(asset: Asset, geofences: Geofence[], seconds: number = 300): { distanceM: number; geofence: Geofence; timeSeconds: number } | null {
-  const path = predictPath(asset, seconds);
-  for (const pos of path) {
-    for (const geofence of geofences) {
-      const centerLat = geofence.coordinates[0][1];
-      const centerLng = geofence.coordinates[0][0];
-      const distance = haversineDistance(pos.lat, pos.lng, centerLat, centerLng);
-      if (distance <= (geofence.radius || 0)) {
-        return { distanceM: distance, geofence, timeSeconds: pos.timeSeconds };
-      }
-    }
+function willEnterGeofence(asset: Asset, geofences: Geofence[], seconds: number = 300): { timeSeconds: number } | null {
+  let soonest: number | null = null;
+  for (const geofence of geofences) {
+    const t = timeToEntry(asset, geofence, seconds);
+    if (t !== null && (soonest === null || t < soonest)) soonest = t;
   }
-  return null;
+  return soonest === null ? null : { timeSeconds: soonest };
 }
+
+// Cooperative traffic (ATC-assigned squawk) can't exceed this, so it never reads above "low"
+const COOPERATIVE_CAP = 30;
 
 export function computeThreatScore(asset: Asset, geofences: Geofence[], history?: Array<{ lat: number; lng: number; altitude?: number; timestamp: number }>): ThreatScore {
   const factors: ThreatScoreFactors = {
@@ -145,7 +141,7 @@ export function computeThreatScore(asset: Asset, geofences: Geofence[], history?
     anonymityScore: 0.10,
   };
 
-  const total = Math.round(
+  const weighted = Math.round(
     factors.proximityScore * weights.proximityScore +
     factors.lowSlowScore * weights.lowSlowScore +
     factors.approachScore * weights.approachScore +
@@ -153,6 +149,8 @@ export function computeThreatScore(asset: Asset, geofences: Geofence[], history?
     factors.maneuverScore * weights.maneuverScore +
     factors.anonymityScore * weights.anonymityScore
   );
+  const cooperative = !!asset.metadata?.cooperative;
+  const total = cooperative ? Math.min(weighted, COOPERATIVE_CAP) : weighted;
 
   let level: ThreatScore['level'] = 'low';
   if (total >= 80) level = 'critical';
@@ -162,7 +160,9 @@ export function computeThreatScore(asset: Asset, geofences: Geofence[], history?
   // Find primary factor
   const factorEntries = Object.entries(factors) as [string, number][];
   const primary = factorEntries.reduce((max, [key, value]) => value > max.value ? { key, value } : max, { key: 'proximityScore', value: 0 });
-  const primaryFactor = primary.key.replace('Score', '').replace(/([A-Z])/g, ' $1').trim();
+  const primaryFactor = cooperative
+    ? 'cooperative (ATC-assigned squawk)'
+    : primary.key.replace('Score', '').replace(/([A-Z])/g, ' $1').trim().toLowerCase();
 
   return { total, level, factors, primaryFactor };
 }

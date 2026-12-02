@@ -20,7 +20,8 @@ model Alert {
   acknowledged    Boolean  @default(false)
   acknowledgedBy  String?
   acknowledgedAt  DateTime?
-  assetId         String?
+  ackReason       String?
+  assetId        String?
   threatId        String?
   geofenceId      String?
   metadata        String?  // JSON string for extra data
