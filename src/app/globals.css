@@ -182,3 +182,14 @@ button, a { touch-action: manipulation; }
     text-overflow: ellipsis;
   }
 }
+
+/* Trainer radar sweep: rotates about the scope center (the viewBox origin) */
+.radar-sweep {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  animation: radar-sweep 4s linear infinite;
+}
+@keyframes radar-sweep { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .radar-sweep { animation: none; }
+}

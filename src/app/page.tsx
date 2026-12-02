@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import dynamic from 'next/dynamic';
+import Link from 'next/link';
 import type { Asset, Alert, Geofence } from '@/types/tactical';
 import type { Basemap } from '@/components/TacticalMap';
 import { fetchRealAircraft, aircraftToAssets, AdsbAircraft } from '@/lib/realtime';
@@ -565,6 +566,7 @@ export default function Home() {
           <span className="truncate max-w-[120px] md:max-w-[240px] text-text-1">{baseLocation.name}</span>
           <span className="hidden md:inline font-mono tabular-nums text-text-3">{baseLocation.radiusKm} km</span>
         </button>
+        <Link href="/training" className="hidden md:inline-flex btn btn-ghost px-2">ID trainer</Link>
 
         <span className="flex-1" />
 

@@ -32,6 +32,24 @@ Around any base, almost every aircraft is ordinary traffic that air traffic cont
 
 Space pauses the scenario clock. **Restart** replays it identically.
 
+## Airspace ID trainer
+
+`/training` is a four-minute training shift that drills the identification judgment the dashboard supports. Contacts enter a 60 km radar scope around the base. The operator classifies each one as civilian, friendly or unidentified from what a controller can actually see, and scrambles one of two alert interceptors when the cues are not enough. On visual identification the operator escorts the contact out of the area or diverts it to land. Nothing is engaged: identification and escort is the job.
+
+| Cue | Reads as |
+|-----|----------|
+| Airline callsign, discrete squawk, filed plan | Civilian. A 7600 squawk is a radio failure, not a threat |
+| Valid IFF reply, military callsign, filed plan | Friendly |
+| No transponder, VFR 1200 with no plan, or off its filed route, inbound | Unidentified, intercept it |
+
+- **Scoring:** +100 for a correct first classification plus a speed bonus, −100 for a wrong one, +200 for resolving an unidentified contact by intercept, −50 for spending a sortie on verifiable traffic, −300 per breach. Only the first call counts toward accuracy.
+- **Win or lose:** hold the four-minute shift. Three unidentified contacts inside the 5 km perimeter lose it.
+- **Debrief:** every contact with its truth, the operator's call, time to classify and outcome, plus score, accuracy and misses. **Export debrief** saves it as JSON. **Replay this shift** reruns the same seed.
+- **Deterministic:** the simulation is pure functions over a seeded PRNG (`src/lib/trainer.ts`), so a seed plus the operator's actions reproduces a shift exactly.
+- **Balance is tested, not guessed:** across ten seeds, an unattended shift loses at least eight, and a scripted operator who follows the briefing wins at least eight with 100% accuracy.
+
+Keys: `N` next unclassified, `1` `2` `3` classify, `S` scramble, `E` escort, `D` divert, `R` release, `Space` pause.
+
 ## Architecture
 
 ```mermaid
