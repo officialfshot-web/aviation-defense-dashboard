@@ -42,7 +42,7 @@ flowchart LR
   S[Recorded scenario<br/>src/data] --> C
   C[Track builder<br/>realtime.ts / remoteId.ts] --> T[Threat scoring<br/>threatScoring.ts]
   T --> G[Alert rules<br/>threatIntel.ts]
-  G -->|POST /api/alerts| DB[(SQLite via Prisma<br/>alerts, acks, incidents)]
+  G -->|POST /api/alerts| DB[(Postgres on Neon via Prisma<br/>alerts, acks, incidents)]
   T --> UI[Map + operator UI<br/>page.tsx, TacticalMap.tsx]
   DB --> UI
   UI --> X[CoT export<br/>cot.ts]
@@ -65,7 +65,8 @@ The endpoint validates every field and caps both batch size and track count. Mes
 
 ```bash
 npm install
-cp .env.example .env
+npx vercel link            # once, to this Vercel project
+npx vercel env pull .env    # database URLs from the Neon integration
 npx prisma migrate deploy
 npm run dev        # http://localhost:3000
 npm test           # scoring, alert rules, Remote ID validation, scenario, CoT
@@ -73,7 +74,7 @@ npm test           # scoring, alert rules, Remote ID validation, scenario, CoT
 
 ## Tech
 
-Next.js 16, React 19, TypeScript, Tailwind CSS 4, Leaflet, Prisma with SQLite, Vitest.
+Next.js 16, React 19, TypeScript, Tailwind CSS 4, Leaflet, Prisma with Postgres (Neon), Vitest. Migrations run during the Vercel build.
 
 ## Limitations
 
@@ -84,7 +85,9 @@ Next.js 16, React 19, TypeScript, Tailwind CSS 4, Leaflet, Prisma with SQLite, V
 - **Prediction is straight-line dead reckoning** over 5 minutes, with no turn or intent modeling.
 - **Score weights are hand-set**, not trained or validated against labeled incidents.
 - **Aircraft photos** come from Wikimedia by type, not this airframe.
-- **The Remote ID store is in memory**, so it works on a single server instance only. There is no authentication or role-based access.
+- **The Remote ID store is in memory**, so it works on a single server instance only.
+- **No authentication.** The API routes validate input but anyone can call them, including writing alerts and incidents to the shared database. Fine for a demo, not for real use.
+- **Without a database the app still runs.** Alerts then live in memory and the panel says they are not saved.
 - **CoT is a file export**, not a live stream to a TAK Server.
 
 ## Next steps

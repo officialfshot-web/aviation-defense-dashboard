@@ -1,32 +1,29 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
-
 generator client {
   provider = "prisma-client-js"
 }
 
+// Neon Postgres via the Vercel integration: pooled URL at runtime, direct URL for migrations
 datasource db {
-  provider = "sqlite"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DATABASE_URL_UNPOOLED")
 }
 
 model Alert {
-  id              String   @id @default(uuid())
-  externalId      String?  @unique // ID from the alert generation logic
-  type            String
-  severity        String
-  message         String
-  timestamp       DateTime @default(now())
-  acknowledged    Boolean  @default(false)
-  acknowledgedBy  String?
-  acknowledgedAt  DateTime?
-  ackReason       String?
+  id             String    @id @default(uuid())
+  externalId     String?   @unique // message + severity, so one situation stays one alert
+  type           String
+  severity       String
+  message        String
+  timestamp      DateTime  @default(now())
+  acknowledged   Boolean   @default(false)
+  acknowledgedBy String?
+  acknowledgedAt DateTime?
+  ackReason      String?
   assetId        String?
-  threatId        String?
-  geofenceId      String?
-  metadata        String?  // JSON string for extra data
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  geofenceId     String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
 
   @@index([timestamp])
   @@index([acknowledged])
@@ -40,9 +37,8 @@ model Incident {
   severity    String
   status      String   @default("open")
   assetIds    String?
-  threatIds   String?
   alertIds    String?
-  report      String?  // JSON export
+  report      String? // JSON export
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 }
