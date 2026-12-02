@@ -7,6 +7,10 @@ import { forward as mgrsForward } from 'mgrs';
 import { Asset, Geofence } from '@/types/tactical';
 import { PredictedPath } from '@/lib/threatIntel';
 import { getAircraftTypeName } from '@/lib/aircraftTypes';
+import type { Airbase, Sortie } from '@/lib/intercept';
+
+/** A sortie plus where its target is now, for drawing the intercept route */
+export type SortieView = Sortie & { target?: { lat: number; lng: number }; etaS?: number };
 
 // Leaflet draws in raw SVG/HTML strings, so it needs literal colors (mirrors globals.css)
 export const MAP_COLORS = {
@@ -77,17 +81,20 @@ interface TacticalMapProps {
   onMapClick?: (lat: number, lng: number) => void;
   onMapRightClick?: (lat: number, lng: number) => void;
   onPoiClick?: (poi: { id: string; lat: number; lng: number; label: string }) => void;
+  airbases?: (Airbase & { ready: number })[];
+  sorties?: SortieView[];
 }
 
 function baseZoom(radiusKm: number) {
   return Math.max(9, 14 - Math.log2(radiusKm / 5));
 }
 
-export default function TacticalMap({ assets, geofences = [], predictedPaths = [], pois = [], focusPosition, baseLocation, basemap = 'dark', aircraftImageMap = {}, classificationMap = {}, trackHistory = {}, showTracks = true, showPredictedPaths = true, followAssetId = null, selectedId = null, onAssetClick, onMapClick, onMapRightClick, onPoiClick }: TacticalMapProps) {
+export default function TacticalMap({ assets, geofences = [], predictedPaths = [], pois = [], focusPosition, baseLocation, basemap = 'dark', aircraftImageMap = {}, classificationMap = {}, trackHistory = {}, showTracks = true, showPredictedPaths = true, followAssetId = null, selectedId = null, onAssetClick, onMapClick, onMapRightClick, onPoiClick, airbases = [], sorties = [] }: TacticalMapProps) {
   const mapContainer = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map | null>(null);
   const assetLayer = useRef<L.LayerGroup | null>(null);
   const operatorLayer = useRef<L.LayerGroup | null>(null);
+  const airLayer = useRef<L.LayerGroup | null>(null);
   const geofenceLayer = useRef<L.LayerGroup | null>(null);
   const pathLayer = useRef<L.LayerGroup | null>(null);
   const poiLayer = useRef<L.LayerGroup | null>(null);
@@ -123,6 +130,7 @@ export default function TacticalMap({ assets, geofences = [], predictedPaths = [
     pathLayer.current = L.layerGroup().addTo(map.current);
     poiLayer.current = L.layerGroup().addTo(map.current);
     operatorLayer.current = L.layerGroup().addTo(map.current);
+    airLayer.current = L.layerGroup().addTo(map.current);
     assetLayer.current = L.layerGroup().addTo(map.current);
 
     return () => {
@@ -289,6 +297,63 @@ export default function TacticalMap({ assets, geofences = [], predictedPaths = [
       ])).addTo(operatorLayer.current!);
     });
   }, [assets]);
+
+  // Alert bases and the simulated fighters flying from them
+  useEffect(() => {
+    if (!map.current || !airLayer.current) return;
+    airLayer.current.clearLayers();
+    const chip = (text: string, color: string) =>
+      `<div style="margin-top:2px;padding:0 6px;background:rgba(14,15,17,0.88);border-radius:4px;color:${color};font-size:10px;line-height:16px;white-space:nowrap;font-family:var(--font-plex-mono),monospace;">${text}</div>`;
+
+    airbases.forEach(b => {
+      L.marker([b.lat, b.lng], {
+        zIndexOffset: 600,
+        icon: L.divIcon({
+          className: 'map-icon',
+          html: `<div style="display:flex;flex-direction:column;align-items:center;">
+            <svg width="22" height="22" viewBox="0 0 22 22"><rect x="1" y="1" width="20" height="20" rx="5" fill="${MAP_COLORS.surface}" stroke="${MAP_COLORS.accent}" stroke-width="1.5"/><path d="M7 16 L15 6 M9.5 17 L17.5 7" stroke="${MAP_COLORS.text}" stroke-width="1.5" stroke-linecap="round"/></svg>
+            ${chip(`${b.icao} · ${b.ready} on alert`, b.ready ? MAP_COLORS.accent : MAP_COLORS.low)}
+          </div>`,
+          iconSize: [22, 40],
+          iconAnchor: [11, 11],
+        }),
+      }).bindPopup(popupHtml(b.name, [
+        ['ICAO', b.icao],
+        ...(b.unit ? [['Unit', b.unit] as [string, string]] : []),
+        ['Alert flights', `${b.ready} of ${b.flights} ready`],
+        ['Jets', 'Simulated'],
+      ])).addTo(airLayer.current!);
+    });
+
+    sorties.forEach(s => {
+      if (s.status === 'landed') return;
+      if (s.target && (s.status === 'outbound' || s.status === 'launching')) {
+        L.polyline([[s.lat, s.lng], [s.target.lat, s.target.lng]], {
+          color: MAP_COLORS.accent, weight: 1.5, opacity: 0.8, dashArray: '4 6', interactive: false,
+        }).addTo(airLayer.current!);
+      }
+      const status = s.status === 'launching' ? 'launching'
+        : s.status === 'outbound' ? (s.etaS !== undefined ? `intercept ${Math.floor(s.etaS / 60)}:${String(Math.round(s.etaS % 60)).padStart(2, '0')}` : 'outbound')
+        : s.status === 'on-station' ? 'on station'
+        : s.status === 'escorting' ? (s.order === 'divert' ? 'diverting' : 'escorting')
+        : 'returning';
+      const jet = `<svg width="22" height="22" viewBox="-11 -11 22 22" style="transform:rotate(${Math.round(s.heading)}deg)">
+        <path d="M0 -10 L1.6 -3 L9 2 L9 4 L1.6 2 L1.2 7 L4 9 L4 10 L0 9 L-4 10 L-4 9 L-1.2 7 L-1.6 2 L-9 4 L-9 2 L-1.6 -3 Z" fill="${MAP_COLORS.accent}" stroke="${MAP_COLORS.surface}" stroke-width="0.8"/>
+      </svg>`;
+      const marker = L.marker([s.lat, s.lng], {
+        zIndexOffset: 1200,
+        icon: L.divIcon({
+          className: 'map-icon',
+          html: `<div style="display:flex;flex-direction:column;align-items:center;">${jet}${chip(`${s.callsign} · ${status}`, MAP_COLORS.accent)}</div>`,
+          iconSize: [22, 40],
+          iconAnchor: [11, 11],
+        }),
+      });
+      const target = assets.find(a => a.id === s.targetId);
+      if (target && onAssetClick) marker.on('click', () => onAssetClick(target));
+      marker.addTo(airLayer.current!);
+    });
+  }, [airbases, sorties]);
 
   useEffect(() => {
     if (!map.current || !geofenceLayer.current) return;

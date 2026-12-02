@@ -76,7 +76,7 @@ export function aircraftToAssets(aircraft: AdsbAircraft[]): Asset[] {
         : 'unknown';
       return {
         id: a.hex.toUpperCase(),
-        name: callsign || `ICAO ${a.hex.toUpperCase()}`,
+        name: callsign || a.r?.trim() || `ICAO ${a.hex.toUpperCase()}`,
         type: cooperative ? 'neutral' : 'unknown',
         category: 'air',
         position: { lat: a.lat!, lng: a.lon!, altitude: altitudeM },
