@@ -129,6 +129,9 @@ export default function Home() {
   const [now, setNow] = useState<number>(() => Date.now());
   const [operatorName, setOperatorName] = useState('Operator');
   const [ackingId, setAckingId] = useState<string | null>(null);
+  const [dbAvailable, setDbAvailable] = useState(true);
+  // Scenario alerts, and live alerts on a deploy without a database, stay in memory
+  const alertsLocal = source === 'scenario' || !dbAvailable;
   const [loggedIncidents, setLoggedIncidents] = useState<Record<string, number | 'failed'>>({});
   const allGeofencesRef = useRef<Geofence[]>([]);
   const trackHistoryRef = useRef<Record<string, TrackPoint[]>>({});
@@ -270,9 +273,10 @@ export default function Home() {
     return () => clearInterval(interval);
   }, [refresh, isLive, source]);
 
-  // Live mode: the alert log is the database
+  // Live mode: the alert log is the database, when there is one
   useEffect(() => {
-    if (source === 'live') fetchAlerts().then(setAlerts);
+    if (source !== 'live') return;
+    fetchAlerts().then(saved => (saved ? setAlerts(saved) : setDbAvailable(false)));
   }, [source]);
 
 
@@ -284,13 +288,19 @@ export default function Home() {
     })));
 
     const fresh = generateAlerts(assets, allGeofences);
-    if (source === 'scenario') {
+    if (alertsLocal) {
       setAlerts(prev => mergeLocalAlerts(prev, fresh));
       return;
     }
     if (fresh.length === 0) return;
-    syncAlerts(fresh).then(() => fetchAlerts()).then(setAlerts);
-  }, [assets, allGeofences, source]);
+    syncAlerts(fresh)
+      .then(ok => (ok ? fetchAlerts() : null))
+      .then(saved => {
+        if (saved) return setAlerts(saved);
+        setDbAvailable(false);
+        setAlerts(prev => mergeLocalAlerts(prev, fresh));
+      });
+  }, [assets, allGeofences, alertsLocal]);
 
   const selectItem = (item: Asset) => {
     setSelectedId(item.id);
@@ -339,23 +349,25 @@ export default function Home() {
 
   const acknowledge = useCallback(async (alert: Alert, reason: string) => {
     setAckingId(null);
-    if (source === 'scenario') {
+    if (alertsLocal) {
       setAlerts(prev => prev.map(a => a.id === alert.id
         ? { ...a, acknowledged: true, acknowledgedBy: operatorName, acknowledgedAt: Date.now(), ackReason: reason }
         : a));
       return;
     }
     await acknowledgeAlertBackend(alert.id, operatorName, reason);
-    setAlerts(await fetchAlerts());
-  }, [source, operatorName]);
+    const saved = await fetchAlerts();
+    if (saved) setAlerts(saved);
+  }, [alertsLocal, operatorName]);
 
   const clearAcknowledged = async () => {
-    if (source === 'scenario') {
+    if (alertsLocal) {
       setAlerts(prev => prev.filter(a => !a.acknowledged));
       return;
     }
     await clearAcknowledgedAlertsBackend();
-    setAlerts(await fetchAlerts());
+    const saved = await fetchAlerts();
+    if (saved) setAlerts(saved);
   };
 
   const exportReport = () => downloadIncidentReport(buildIncidentReport(alerts, assets, operatorName, source));
@@ -490,6 +502,9 @@ export default function Home() {
       <div className="h-12 shrink-0 flex items-center gap-2 px-4 border-b border-line">
         <span className="font-medium">Alerts</span>
         <span className={`font-mono tabular-nums text-xs ${unacked ? 'text-critical' : 'text-text-3'}`}>{unacked} open</span>
+        {!dbAvailable && source === 'live' && (
+          <span className="text-xs text-text-3" title="No database on this deploy, so alerts and acknowledgments last until the page reloads">Not saved</span>
+        )}
         <span className="flex-1" />
         <button onClick={clearAcknowledged} className="btn btn-ghost h-7 px-2 text-xs">Clear acknowledged</button>
       </div>

@@ -39,7 +39,8 @@ function apiAlertToAlert(a: ApiAlert): Alert {
   };
 }
 
-export async function fetchAlerts(limit = 100): Promise<Alert[]> {
+/** null means the database is unavailable (e.g. a serverless deploy without one) */
+export async function fetchAlerts(limit = 100): Promise<Alert[] | null> {
   try {
     const response = await fetch(`/api/alerts?limit=${limit}`);
     if (!response.ok) throw new Error('Failed to fetch alerts');
@@ -47,12 +48,13 @@ export async function fetchAlerts(limit = 100): Promise<Alert[]> {
     return data.map(apiAlertToAlert);
   } catch (error) {
     console.error('fetchAlerts error:', error);
-    return [];
+    return null;
   }
 }
 
-export async function syncAlerts(alerts: Alert[]): Promise<Alert[]> {
-  if (alerts.length === 0) return [];
+/** Returns false when the database is unavailable */
+export async function syncAlerts(alerts: Alert[]): Promise<boolean> {
+  if (alerts.length === 0) return true;
   try {
     const response = await fetch('/api/alerts', {
       method: 'POST',
@@ -67,11 +69,10 @@ export async function syncAlerts(alerts: Alert[]): Promise<Alert[]> {
       }))),
     });
     if (!response.ok) throw new Error('Failed to sync alerts');
-    const data: ApiAlert[] = await response.json();
-    return data.map(apiAlertToAlert);
+    return true;
   } catch (error) {
     console.error('syncAlerts error:', error);
-    return alerts;
+    return false;
   }
 }
 
