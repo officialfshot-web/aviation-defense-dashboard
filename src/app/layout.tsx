@@ -15,8 +15,8 @@ const plexMono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Aviation Defense Dashboard",
-  description: "Live air picture for base security: aircraft tracks, geofences, threat scoring and incident alerts on one map.",
+  title: "Aviation Defense Dashboard: counter-drone map",
+  description: "Live map that spots drones and unknown aircraft near a base, scores how suspicious each one is, and alerts the operator. Normal air traffic stays quiet.",
 };
 
 export default function RootLayout({

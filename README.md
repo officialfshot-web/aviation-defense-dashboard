@@ -1,6 +1,10 @@
 # Aviation Defense Dashboard
 
-A counter-UAS prototype for base security operators. It fuses live ADS-B traffic with FAA Remote ID drone broadcasts, separates cooperative traffic from tracks of interest, scores each track with an explainable model, and supports the operator from alert to logged incident and a Cursor-on-Target export for ATAK.
+**A live map that spots drones and unknown aircraft near a base, scores how suspicious each one is, and alerts the operator. Normal air traffic stays quiet.**
+
+A counter-UAS (counter-drone) prototype for base security operators. It fuses live ADS-B traffic with FAA Remote ID drone broadcasts, separates cooperative traffic from tracks of interest, scores each track with an explainable model, and supports the operator from alert to logged incident and a Cursor-on-Target export for ATAK.
+
+Open it and you see every aircraft and broadcasting drone around the base, updated every 10 s. Faded markers are normal traffic talking to air traffic control. Bright markers carry a 0–100 threat score and raise alerts. **Data → Demo scenario** plays a 3-minute drone incursion with no live data needed, and `/api/stats` shows how accurate the alerts have been.
 
 This is a research prototype built on public data. It is not an operational system and makes no claim of one. See [Limitations](#limitations).
 
