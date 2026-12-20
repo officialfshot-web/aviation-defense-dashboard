@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest';
 import type { Asset, Geofence } from '@/types/tactical';
 import { aircraftToAssets, isCooperative, guessCountryFromRegistration, AdsbAircraft } from './realtime';
 import { computeThreatScore } from './threatScoring';
-import { generateAlerts, distanceToZone, haversineDistance } from './threatIntel';
+import { generateAlerts, distanceToZone, haversineDistance, timeToEntry } from './threatIntel';
+import { classifyAircraftByMetadata } from './classifier';
+import { alertStats } from './alertManager';
 import { parseRemoteId, remoteIdToAsset } from './remoteId';
 import { scenarioAircraftAt, scenarioRemoteIdAt, SCENARIO_BASE, SCENARIO_LENGTH_S, offset } from './scenario';
 import { assetToCot, cotType } from './cot';
@@ -145,5 +147,56 @@ describe('Cursor-on-Target', () => {
     expect(xml).toContain('lat="29.500000" lon="-98.400000" hae="90"');
     expect(xml).toContain('speed="20.0"');
     expect(xml).toContain('callsign="A&amp;B &lt;x&gt;"');
+  });
+});
+
+describe('classifier (whole-word regex)', () => {
+  it('reads ICAO type codes and names without false hits', () => {
+    expect(classifyAircraftByMetadata('T38', null, null)).toBe('military');
+    expect(classifyAircraftByMetadata('C-130J-30 Hercules', null, null)).toBe('military');
+    expect(classifyAircraftByMetadata('C172', null, null)).toBe('general_aviation');
+    expect(classifyAircraftByMetadata('R22', null, null)).toBe('helicopter');
+    expect(classifyAircraftByMetadata('B738', null, 'SWA1234')).toBe('commercial');
+    expect(classifyAircraftByMetadata('B738', null, null)).toBe('commercial');
+    expect(classifyAircraftByMetadata('C208', 'FedEx', null)).toBe('cargo');
+    expect(classifyAircraftByMetadata(null, 'Graf Aircraft Leasing', null)).toBe('unknown');
+    expect(classifyAircraftByMetadata(null, 'Fairview Dairy LLC', null)).toBe('unknown');
+  });
+});
+
+describe('timeToEntry (exact closest-approach maths)', () => {
+  const at = (lat: number, lng: number, heading: number, speed: number) =>
+    ({ id: 'x', name: 'x', position: { lat, lng }, heading, speed } as Asset);
+  it('gives the exact crossing time, not a 30 s step', () => {
+    // 10 km north, flying south at 100 m/s: boundary is 5 km away -> 50 s
+    const t = timeToEntry(at(offset(BASE.lat, BASE.lng, 0, 10000).lat, BASE.lng, 180, 100 / 0.514444), perimeter)!;
+    expect(t).toBeGreaterThan(48);
+    expect(t).toBeLessThan(52);
+  });
+  it('catches a fast track that clips the zone between samples', () => {
+    const small: Geofence = { ...perimeter, radius: 500 };
+    // passes 300 m from centre at 300 m/s, inside the circle for ~2.7 s
+    const north = offset(BASE.lat, BASE.lng, 0, 300);
+    const start = offset(north.lat, north.lng, 90, 6000);
+    expect(timeToEntry(at(start.lat, start.lng, 270, 300 / 0.514444), small)).not.toBeNull();
+  });
+  it('is null when moving away or missing the zone', () => {
+    expect(timeToEntry(at(offset(BASE.lat, BASE.lng, 0, 10000).lat, BASE.lng, 0, 100), perimeter)).toBeNull();
+  });
+});
+
+describe('alertStats', () => {
+  it('scores precision from operator labels', () => {
+    const t = '2026-01-01T00:00:00Z';
+    const s = alertStats([
+      { severity: 'critical', ackReason: 'Escalated', timestamp: t, acknowledgedAt: '2026-01-01T00:00:20Z' },
+      { severity: 'warning', ackReason: 'False alarm', timestamp: t, acknowledgedAt: '2026-01-01T00:00:40Z' },
+      { severity: 'warning', ackReason: 'Investigating', timestamp: t, acknowledgedAt: null },
+      { severity: 'warning', ackReason: null, timestamp: t, acknowledgedAt: null },
+    ]);
+    expect(s.labelled).toBe(2);
+    expect(s.precision).toBe(0.5);
+    expect(s.bySeverity.critical.precision).toBe(1);
+    expect(s.medianSecondsToAck).toBe(40);
   });
 });

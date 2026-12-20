@@ -30,8 +30,6 @@ const TacticalMap = dynamic(() => import('@/components/TacticalMap'), { ssr: fal
   focusPosition?: { lat: number; lng: number } | null;
   baseLocation?: { lat: number; lng: number; name: string; radiusKm: number };
   basemap?: Basemap;
-  aircraftImageMap?: Record<string, string | null>;
-  classificationMap?: Record<string, string | null>;
   trackHistory?: Record<string, TrackPoint[]>;
   showTracks?: boolean;
   showPredictedPaths?: boolean;
@@ -61,6 +59,7 @@ const SEVERITY_DOT: Record<Alert['severity'], string> = { critical: 'bg-critical
 const SEVERITY_TEXT: Record<Alert['severity'], string> = { critical: 'text-critical', warning: 'text-high', info: 'text-text-2' };
 const SEVERITY_LABEL: Record<Alert['severity'], string> = { critical: 'Critical', warning: 'Warning', info: 'Info' };
 const OPERATOR_KEY = 'cuas.operator';
+const INTRO_KEY = 'cuas.introSeen';
 
 const fmtTime = (t: number) => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const fmtClock = (s: number) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -122,14 +121,13 @@ export default function Home() {
   const [geoLoading, setGeoLoading] = useState(false);
   const [geoError, setGeoError] = useState<string | null>(null);
   const [isLoadingAircraft, setIsLoadingAircraft] = useState(false);
-  const [aircraftImageMap, setAircraftImageMap] = useState<Record<string, string | null>>({});
-  const [classificationMap, setClassificationMap] = useState<Record<string, string | null>>({});
   const [pois, setPois] = useState<Poi[]>([]);
   const [lastUpdateMs, setLastUpdateMs] = useState<number | null>(null);
   const [now, setNow] = useState<number>(() => Date.now());
   const [operatorName, setOperatorName] = useState('Operator');
   const [ackingId, setAckingId] = useState<string | null>(null);
   const [dbAvailable, setDbAvailable] = useState(true);
+  const [showIntro, setShowIntro] = useState(false);
   // Scenario alerts, and live alerts on a deploy without a database, stay in memory
   const alertsLocal = source === 'scenario' || !dbAvailable;
   const [loggedIncidents, setLoggedIncidents] = useState<Record<string, number | 'failed'>>({});
@@ -147,8 +145,11 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    const saved = localStorage.getItem(OPERATOR_KEY);
-    if (saved) setOperatorName(saved);
+    try {
+      const saved = localStorage.getItem(OPERATOR_KEY);
+      if (saved) setOperatorName(saved);
+      setShowIntro(!localStorage.getItem(INTRO_KEY));
+    } catch { /* storage blocked: skip saved settings */ }
   }, []);
 
   useEffect(() => {
@@ -182,28 +183,6 @@ export default function Home() {
     }
     return () => { cancelled = true; };
   }, [selectedIcao, selectedCallsign]);
-
-  // Photos and classification for visible aircraft (cached per ICAO24)
-  useEffect(() => {
-    const fetchImages = async () => {
-      const newImageMap: Record<string, string | null> = { ...aircraftImageMap };
-      const newClassMap: Record<string, string | null> = { ...classificationMap };
-      const toFetch = assets
-        .filter(a => a.metadata?.source === 'ADS-B' && a.metadata.icao24)
-        .map(a => a.metadata!.icao24!)
-        .filter((icao24, i, arr) => !(icao24 in newImageMap) && arr.indexOf(icao24) === i)
-        .slice(0, 15); // limit per update to avoid API spam
-      if (toFetch.length === 0) return;
-      for (const icao24 of toFetch) {
-        const info = await fetchAircraftInfo(icao24);
-        newImageMap[icao24] = info?.imageUrl || null;
-        newClassMap[icao24] = info?.classification || null;
-      }
-      setAircraftImageMap(newImageMap);
-      setClassificationMap(newClassMap);
-    };
-    fetchImages();
-  }, [assets]);
 
   // Track history per aircraft (last 20 points) and when each track first appeared
   useEffect(() => {
@@ -478,7 +457,7 @@ export default function Home() {
         </div>
         <ul className="max-h-44 overflow-y-auto scroll-thin pb-2">
           {ofInterest.length === 0 && (
-            <li className="px-4 pb-2 text-xs text-text-3">Every airborne track is cooperative traffic</li>
+            <li className="px-4 pb-2 text-xs text-text-3">All clear: every aircraft is normal traffic talking to air traffic control</li>
           )}
           {ofInterest.slice(0, 8).map(a => {
             const score = a.metadata?.threatScore;
@@ -609,8 +588,6 @@ export default function Home() {
             focusPosition={focusPosition}
             baseLocation={baseLocation}
             basemap={basemap}
-            aircraftImageMap={aircraftImageMap}
-            classificationMap={classificationMap}
             trackHistory={trackHistory}
             showTracks={showTracks}
             showPredictedPaths={showPredictedPaths}
@@ -640,6 +617,22 @@ export default function Home() {
             <div className="absolute top-4 left-1/2 -translate-x-1/2 z-[450] panel flex items-center gap-4 pl-4 pr-2 h-12 whitespace-nowrap">
               <span className="text-text-2"><span className="hidden md:inline">Click</span><span className="md:hidden">Tap</span> the map to place a 2 km zone</span>
               <button onClick={() => setAddingGeofence(false)} className="btn">Cancel</button>
+            </div>
+          )}
+
+          {showIntro && (
+            <div className="absolute top-4 left-1/2 -translate-x-1/2 z-[460] panel w-[min(92vw,560px)] p-4 text-sm" role="dialog" aria-label="What this screen shows">
+              <p className="text-text-1 font-medium mb-2">What you&apos;re looking at</p>
+              <ul className="text-text-2 space-y-1 mb-3 list-disc pl-4">
+                <li>Every marker is a real aircraft or drone near the base, updated every 10 s.</li>
+                <li>Faded markers are normal traffic talking to air traffic control. They never set off alerts.</li>
+                <li>Bright markers with a number are worth a look: unknown, low and slow, or heading for the base. The number is a 0–100 threat score.</li>
+                <li>Those appear under <b>Tracks of interest</b> and raise alerts on the right. A quiet screen means all clear.</li>
+              </ul>
+              <div className="flex gap-2 justify-end">
+                <button onClick={() => { setShowIntro(false); try { localStorage.setItem(INTRO_KEY, '1'); } catch {} }} className="btn">Got it</button>
+                <button onClick={() => { setShowIntro(false); try { localStorage.setItem(INTRO_KEY, '1'); } catch {} startScenario(); }} className="btn btn-primary">Watch 3‑min demo</button>
+              </div>
             </div>
           )}
 
@@ -684,6 +677,7 @@ export default function Home() {
                 Clear POIs <span className="font-mono tabular-nums text-text-3">{pois.length}</span>
               </button>
               <button onClick={exportReport} className="btn justify-start">Export report</button>
+              <button onClick={() => setShowIntro(true)} className="btn justify-start">What am I looking at?</button>
             </div>
 
             <div className="my-3 h-px bg-line" />
@@ -802,7 +796,7 @@ export default function Home() {
                               loading="lazy"
                               onError={() => setSelectedImageError(true)}
                             />
-                            <figcaption className="mt-1 text-[11px] text-text-3">Photo · Wikimedia Commons, same type, not this airframe</figcaption>
+                            <figcaption className="mt-1 text-[11px] text-text-3">{selectedInfo.photoNote}</figcaption>
                           </figure>
                         ) : (
                           <div className="h-24 rounded-lg bg-bg border border-line flex items-center justify-center text-xs text-text-3">

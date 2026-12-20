@@ -17,6 +17,7 @@ Around any base, almost every aircraft is ordinary traffic that air traffic cont
 | Score | Six weighted factors: proximity to the nearest zone boundary, low-and-slow signature, projected zone entry within 5 min, loitering, abrupt maneuvering, anonymity. The UI shows every factor and the one that drives the score |
 | Alert | Zone entry or projected entry by a track of interest, and any emergency squawk. Drones and the base perimeter escalate to critical. Each situation is one alert across polls, not a new alert every 10 s |
 | Respond | Acknowledge with a reason (known traffic, false alarm, investigating, escalated) recorded with the operator name and time. Per-track timeline. Log an incident to the database. Export the track as a Cursor-on-Target event for ATAK or WinTAK |
+| Measure | `GET /api/stats` grades the alert rules from operator acknowledgment reasons: precision, false alarms, known traffic, median time to acknowledge, split by severity |
 | Locate the pilot | Remote ID broadcasts the control station position. The map draws the pilot and links it to the drone |
 
 ## Demo scenario
@@ -69,7 +70,7 @@ npx vercel link            # once, to this Vercel project
 npx vercel env pull .env    # database URLs from the Neon integration
 npx prisma migrate deploy
 npm run dev        # http://localhost:3000
-npm test           # scoring, alert rules, Remote ID validation, scenario, CoT
+npm test           # scoring, alert rules, zone-entry maths, classifier, alert stats, Remote ID, scenario, CoT
 ```
 
 ## Tech
@@ -83,8 +84,8 @@ Next.js 16, React 19, TypeScript, Tailwind CSS 4, Leaflet, Prisma with Postgres 
 - **No IFF.** "Cooperative" means talking to ATC, not friendly. Nothing is ever marked friend or hostile.
 - **Zones are 2D circles** with no altitude floor or ceiling, and they are not real airspace data.
 - **Prediction is straight-line dead reckoning** over 5 minutes, with no turn or intent modeling.
-- **Score weights are hand-set**, not trained or validated against labeled incidents.
-- **Aircraft photos** come from Wikimedia by type, not this airframe.
+- **Score weights are hand-set**, not trained. `/api/stats` collects the operator labels needed to fit them.
+- **Aircraft photos** show the actual airframe from ADSBDB when one exists, otherwise a Wikipedia photo of the type.
 - **The Remote ID store is in memory**, so it works on a single server instance only.
 - **No authentication.** The API routes validate input but anyone can call them, including writing alerts and incidents to the shared database. Fine for a demo, not for real use.
 - **Without a database the app still runs.** Alerts then live in memory and the panel says they are not saved.

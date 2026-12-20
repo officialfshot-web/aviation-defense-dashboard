@@ -1,65 +1,35 @@
 export type AircraftClassification = 'helicopter' | 'military' | 'cargo' | 'commercial' | 'general_aviation' | 'unknown';
 
-const HELICOPTER_TYPES = [
-  'AS350', 'EC135', 'H135', 'H145', 'H125', 'B206', 'B407', 'B429', 'S76', 'S92', 'AW139', 'AW119', 'AW109',
-  'H60', 'UH60', 'MH60', 'CH47', 'AH64', 'V22', 'UH1', 'H500', 'R22', 'R44', 'R66', 'MD500', 'MD600', 'BK117',
-  'BO105', 'SA330', 'AS332', 'EC225', 'H225', 'KA32', 'MI8', 'MI17', 'MI24', 'S61', 'W3', 'AW101', 'NH90',
-];
+// Type: ICAO designator from ADS-B ("H60", "C172") or a full name from ADSBDB ("C-130J-30 Hercules").
+// Whole-word matches only, so "C17" never matches "C172" and "raf" never matches "aircraft".
+const HELICOPTER_TYPE = /\b(?:U?H-?60|MH-?60|S-?70|C?H-?47|A?H-?64|UH-?1|V-?22|R22|R44|R66|AS3\d\d|AS50|AS55|AS65|EC\d\d\d?|H1[2-7][05]|H225|B06|B407|B412|B429|S-?76|S-?92|A1\d9|AW\d{3}|BK17|B105|MD5\d\d?|NH90|EH10|MI-?\d+|KA-?32|HELICOPTER|ROTORCRAFT)\b/i;
+const MILITARY_TYPE = /\b(?:F-?(?:15|16|18|22|35)|C-?(?:130|17|5M?)|C30J|KC-?(?:135|46|10)|K35R|T-?(?:38|6|1)|TEX2|A-?10|B-?(?:52|1|2)|E-?3|P-?8|U-?2)[A-Z]?\b/i;
+const GA_TYPE = /\b(?:C1[5-9]\d|C2[01]\d|C208|C25[A-CM]|C5[0-6]\d|C68A|C700|PA-?\d\d|P28[ABRT]|SR2[02]|BE\d\d[A-Z]?|B58T|DA[24]\d|M20[A-Z]?|PC12|CL[36]\d|H25B|GLF\d|GL[5-7]T|E55P|CESSNA|BEECH\w*|PIPER|CIRRUS|GULFSTREAM|LEARJET|BOMBARDIER)\b/i;
+const AIRLINER_TYPE = /\b(?:A3\d\d|A2\dN|B7\d\d|B[37]\dM|E1\d\d|E\d5[LS]|CRJ\d|BCS\d)\b/i;
 
-const CARGO_OPERATORS = [
-  'ups', 'united parcel service', 'fedex', 'federal express', 'dhl', 'amazon', 'atlas air', 'kalitta', 'polar',
-  'cargo', 'freight', 'air cargo', 'express', 'swift', 'martinaire',
-];
+const MILITARY_OPERATOR = /\b(?:air force|army|navy|marines?|coast guard|national guard|usaf|usn|usmc|raf|rcaf|raaf|nato|department of (?:defense|homeland security))\b/i;
+const CARGO_OPERATOR = /\b(?:ups|united parcel|fedex|federal express|dhl|amazon|atlas air|kalitta|polar air|cargo|freight|martinaire)\b/i;
+const AIRLINE_OPERATOR = /\b(?:airlines?|airways|air lines)\b/i;
 
-const MILITARY_OPERATORS = [
-  'air force', 'army', 'navy', 'marines', 'coast guard', 'defense', 'national guard', 'usaf', 'usn', 'usmc',
-  'us army', 'royal air force', 'raf', 'rcaf', 'rAAF', 'nato', 'united nations', 'department of homeland security',
-];
-
-const CARGO_CALLSIGNS = ['UPS', 'FDX', 'DHL', 'AMZN', 'GTI', 'CKS', 'PAC', 'ABX', 'ATL', 'SWQ', 'MRA', 'EAT'];
-const MILITARY_CALLSIGNS = ['RCH', 'HOOK', 'CNV', 'BOBBY', 'TREK', 'VALOR', 'RODD', 'PAT', 'KING', 'SAM', 'AMC', 'AF1', 'AF2', 'MARINE', 'NAVY', 'ARMY'];
-const COMMERCIAL_CALLSIGNS = ['AAL', 'DAL', 'UAL', 'SWA', 'ASA', 'JBU', 'FFT', 'NKS', 'SKW', 'ENY', 'RPA', 'AWI', 'GJS'];
-
-function normalize(text: string | null | undefined): string {
-  return (text || '').toLowerCase().trim();
-}
+// Callsigns compared by their letter prefix only ("RCH123" -> "RCH")
+const MILITARY_CALLSIGN = new Set(['RCH', 'HOOK', 'CNV', 'BOBBY', 'TREK', 'VALOR', 'RODD', 'PAT', 'KING', 'SAM', 'AMC', 'AF', 'MARINE', 'NAVY', 'ARMY']);
+const CARGO_CALLSIGN = new Set(['UPS', 'FDX', 'DHL', 'AMZN', 'GTI', 'CKS', 'PAC', 'ABX', 'SWQ', 'MRA', 'EAT']);
+const AIRLINE_CALLSIGN = new Set(['AAL', 'DAL', 'UAL', 'SWA', 'ASA', 'JBU', 'FFT', 'NKS', 'SKW', 'ENY', 'RPA', 'AWI', 'GJS']);
 
 export function classifyAircraftByMetadata(
   type: string | null | undefined,
   operator: string | null | undefined,
   callsign: string | null | undefined
 ): AircraftClassification {
-  const t = normalize(type);
-  const op = normalize(operator);
-  const cs = (callsign || '').toUpperCase().trim();
-  const csPrefix = cs.split(/\d/)[0];
+  const t = type || '';
+  const op = operator || '';
+  const prefix = (callsign || '').trim().toUpperCase().match(/^[A-Z]+/)?.[0] ?? '';
 
-  // Helicopter detection
-  if (HELICOPTER_TYPES.some(h => t.includes(h.toLowerCase()))) return 'helicopter';
-  if (t.includes('helicopter') || t.includes('rotorcraft')) return 'helicopter';
-
-  // Military detection
-  if (MILITARY_OPERATORS.some(m => op.includes(m))) return 'military';
-  if (MILITARY_CALLSIGNS.some(m => cs.startsWith(m) || csPrefix === m)) return 'military';
-  if (t.includes('f-') || t.includes('c-') || t.includes('kc-') || t.includes('e-') || t.includes('b-') || t.includes('t-')) {
-    // Could be military or civil; check operator first
-    if (op && MILITARY_OPERATORS.some(m => op.includes(m))) return 'military';
-  }
-  if (t.includes('f-16') || t.includes('f-18') || t.includes('f-22') || t.includes('f-35') || t.includes('f-15')) return 'military';
-  if (t.includes('c-130') || t.includes('c-17') || t.includes('c-5') || t.includes('kc-135')) return 'military';
-
-  // Cargo detection
-  if (CARGO_OPERATORS.some(c => op.includes(c))) return 'cargo';
-  if (CARGO_CALLSIGNS.some(c => cs.startsWith(c) || csPrefix === c)) return 'cargo';
-  if (t.includes('747') && op.includes('cargo')) return 'cargo';
-  if (t.includes('md-11') && op.includes('cargo')) return 'cargo';
-
-  // Commercial detection
-  if (COMMERCIAL_CALLSIGNS.some(c => cs.startsWith(c) || csPrefix === c)) return 'commercial';
-  if (op.includes('airlines') || op.includes('airways') || op.includes('air')) return 'commercial';
-
-  // General aviation / unknown
-  if (t.includes('cessna') || t.includes('beechcraft') || t.includes('piper') || t.includes('cirrus') || t.includes('gulfstream')) return 'general_aviation';
-
+  if (HELICOPTER_TYPE.test(t)) return 'helicopter';
+  if (MILITARY_OPERATOR.test(op) || MILITARY_CALLSIGN.has(prefix) || MILITARY_TYPE.test(t)) return 'military';
+  if (CARGO_OPERATOR.test(op) || CARGO_CALLSIGN.has(prefix)) return 'cargo';
+  if (AIRLINE_OPERATOR.test(op) || AIRLINE_CALLSIGN.has(prefix)) return 'commercial';
+  if (GA_TYPE.test(t)) return 'general_aviation';
+  if (AIRLINER_TYPE.test(t)) return 'commercial';
   return 'unknown';
 }

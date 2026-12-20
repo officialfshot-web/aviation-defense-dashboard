@@ -228,10 +228,6 @@ export function findNearestAirport(lat: number, lng: number): { airport: Airport
   return nearest;
 }
 
-export function getLiveAtcStreamUrl(icao: string): string {
-  return `https://www.liveatc.net/play/${icao.toLowerCase()}.pls`;
-}
-
 export function getLandingStatus(
   onGround: boolean,
   altitude: number | undefined,

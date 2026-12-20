@@ -115,12 +115,25 @@ const isRestrictedRing = (zone: Geofence) => zone.id.startsWith('base-outer-');
 /** The wide restricted ring warns; the perimeter, or a drone over a named facility, is critical. */
 const isCriticalZone = (zone: Geofence, isDrone: boolean) => isBasePerimeter(zone) || (isDrone && !isRestrictedRing(zone));
 
-/** Seconds until the dead-reckoned path first enters the zone, or null within the window. */
+/**
+ * Exact seconds until the straight-line track crosses into the zone circle, or null within the window.
+ * Closest-point-of-approach maths in a local flat frame: solve |p + v·t| = R for the first t.
+ */
 export function timeToEntry(asset: Asset, zone: Geofence, seconds = 300): number | null {
-  for (const pos of predictPath(asset, seconds)) {
-    if (distanceToZone(pos.lat, pos.lng, zone) === 0) return pos.timeSeconds;
-  }
-  return null;
+  const [cLng, cLat] = zone.coordinates[0];
+  const r = zone.radius || 0;
+  const px = (asset.position.lng - cLng) * 111320 * Math.cos((cLat * Math.PI) / 180);
+  const py = (asset.position.lat - cLat) * 110574;
+  const speedMps = (asset.speed || 0) * 0.514444;
+  const h = ((asset.heading || 0) * Math.PI) / 180;
+  const vx = speedMps * Math.sin(h), vy = speedMps * Math.cos(h);
+  const c = px * px + py * py - r * r;
+  if (c <= 0) return 0; // already inside
+  const a = vx * vx + vy * vy, b = px * vx + py * vy; // b < 0 means closing
+  const disc = b * b - a * c; // < 0: closest approach stays outside the zone
+  if (a === 0 || b >= 0 || disc < 0) return null;
+  const t = (-b - Math.sqrt(disc)) / a;
+  return t <= seconds ? t : null;
 }
 
 /**

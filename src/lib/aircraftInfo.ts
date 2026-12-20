@@ -7,11 +7,12 @@ export interface AircraftInfo {
   operator: string | null;
   classification: AircraftClassification | null;
   imageUrl: string | null;
+  photoNote: string;
   source: string;
 }
 
 function cacheKey(icao24: string) {
-  return `aircraft-info-${icao24.toUpperCase()}`;
+  return `aircraft-info-v2-${icao24.toUpperCase()}`;
 }
 
 function getCached(icao24: string): AircraftInfo | null {
@@ -43,7 +44,7 @@ export async function fetchAircraftInfo(icao24: string): Promise<AircraftInfo | 
     const res = await fetch(`/api/aircraft-info?icao24=${encodeURIComponent(icao24)}`);
     if (!res.ok) return null;
     const data = await res.json() as AircraftInfo;
-    setCached(icao24, data);
+    if (data.imageUrl) setCached(icao24, data); // don't remember "no photo" for a week
     return data;
   } catch (error) {
     console.error('Failed to fetch aircraft info:', error);

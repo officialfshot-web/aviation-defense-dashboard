@@ -11,37 +11,7 @@ async function fetchAdsbDb(icao24: string) {
     });
     if (!res.ok) return null;
     const data = await res.json();
-    return data?.aircraft || data?.response?.aircraft || data || null;
-  } catch {
-    return null;
-  }
-}
-
-async function fetchWikimediaImage(query: string) {
-  try {
-    const searchParams = new URLSearchParams({
-      action: 'query',
-      format: 'json',
-      origin: '*',
-      generator: 'search',
-      gsrnamespace: '6',
-      gsrlimit: '5',
-      gsrsearch: query,
-      prop: 'imageinfo',
-      iiprop: 'url|thumburl|size|mime',
-      iiurlwidth: '400',
-    });
-    const res = await fetch(`https://commons.wikimedia.org/w/api.php?${searchParams.toString()}`, {
-      headers: { 'User-Agent': USER_AGENT },
-      next: { revalidate: 86400 },
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    const pages = data?.query?.pages;
-    if (!pages) return null;
-    const first = Object.values(pages)[0] as { imageinfo?: { thumburl?: string; url?: string }[] } | undefined;
-    const imageInfo = first?.imageinfo?.[0];
-    return imageInfo?.thumburl || imageInfo?.url || null;
+    return data?.response?.aircraft ?? null;
   } catch {
     return null;
   }
@@ -54,6 +24,7 @@ async function fetchWikipediaPageImage(title: string) {
       format: 'json',
       origin: '*',
       prop: 'pageimages',
+      redirects: '1',
       titles: title,
       pithumbsize: '400',
     });
@@ -72,27 +43,6 @@ async function fetchWikipediaPageImage(title: string) {
   }
 }
 
-async function findAircraftImage(type: string | null, operator: string | null) {
-  // Try specific aircraft type first
-  if (type) {
-    const url = await fetchWikimediaImage(`${type} aircraft`);
-    if (url) return url;
-  }
-  // Try operator + aircraft type
-  if (type && operator) {
-    const url = await fetchWikimediaImage(`${operator} ${type} aircraft`);
-    if (url) return url;
-  }
-  // Try generic aircraft type from Wikipedia
-  if (type) {
-    const wikiTitle = type.replace(/\s+/g, '_');
-    const url = await fetchWikipediaPageImage(wikiTitle);
-    if (url) return url;
-  }
-  // Fallback to generic aircraft
-  return fetchWikimediaImage('aircraft in flight');
-}
-
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const icao24 = searchParams.get('icao24');
@@ -101,13 +51,20 @@ export async function GET(req: NextRequest) {
   }
 
   const adsb = await fetchAdsbDb(icao24);
-  const type = adsb?.type || adsb?.icao_type || adsb?.aircraft_type || null;
-  const registration = adsb?.registration || adsb?.reg || null;
-  const operator = adsb?.operator || adsb?.airline || adsb?.owner || null;
-  const callsign = adsb?.callsign || null;
+  const type: string | null = adsb?.type || adsb?.icao_type || null;
+  const registration: string | null = adsb?.registration || null;
+  const operator: string | null = adsb?.registered_owner || null;
 
-  const classification = classifyAircraftByMetadata(type, operator, callsign);
-  const imageUrl = await findAircraftImage(type, operator);
+  const classification = classifyAircraftByMetadata(type, operator, null);
+
+  // Real photo of this airframe first, then the type's Wikipedia photo
+  let imageUrl: string | null = adsb?.url_photo_thumbnail || adsb?.url_photo || null;
+  let photoNote = 'Photo of this aircraft · ADSBDB';
+  if (!imageUrl && type) {
+    const name = [adsb?.manufacturer, type].filter(Boolean).join(' ');
+    imageUrl = await fetchWikipediaPageImage(name) || await fetchWikipediaPageImage(type);
+    photoNote = 'Photo · Wikipedia, same type, not this airframe';
+  }
 
   const response = NextResponse.json({
     icao24: icao24.toUpperCase(),
@@ -116,7 +73,8 @@ export async function GET(req: NextRequest) {
     operator,
     classification,
     imageUrl,
-    source: 'ADSBDB + Wikimedia Commons / Wikipedia',
+    photoNote,
+    source: 'ADSBDB + Wikipedia',
   });
   response.headers.set('Cache-Control', 'public, max-age=86400, s-maxage=86400');
   return response;

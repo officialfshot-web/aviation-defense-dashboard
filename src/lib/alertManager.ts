@@ -1,7 +1,7 @@
 import type { Alert, Asset } from '@/types/tactical';
 import { downloadText } from './cot';
 
-// Persistence via Next.js API routes (Prisma + SQLite)
+// Persistence via Next.js API routes (Prisma + Postgres)
 
 export interface ApiAlert {
   id: string;
@@ -143,4 +143,33 @@ export async function logIncident(asset: Asset, alerts: Alert[], operator: strin
   } catch {
     return null;
   }
+}
+
+type AckedAlert = { severity: string; ackReason: string | null; timestamp: Date | string; acknowledgedAt: Date | string | null };
+
+/**
+ * Grades the alert rules from operator labels.
+ * Precision = escalated / all labelled (known traffic and false alarms count against it).
+ */
+export function alertStats(alerts: AckedAlert[]) {
+  const labelled = alerts.filter(a => a.ackReason && a.ackReason !== 'Investigating');
+  const count = (r: string) => labelled.filter(a => a.ackReason === r).length;
+  const real = count('Escalated');
+  const ackSeconds = alerts
+    .filter(a => a.acknowledgedAt)
+    .map(a => (new Date(a.acknowledgedAt!).getTime() - new Date(a.timestamp).getTime()) / 1000)
+    .sort((x, y) => x - y);
+  return {
+    total: alerts.length,
+    labelled: labelled.length,
+    escalated: real,
+    falseAlarms: count('False alarm'),
+    knownTraffic: count('Known traffic'),
+    precision: labelled.length ? real / labelled.length : null,
+    medianSecondsToAck: ackSeconds.length ? ackSeconds[Math.floor(ackSeconds.length / 2)] : null,
+    bySeverity: Object.fromEntries(['warning', 'critical'].map(s => {
+      const l = labelled.filter(a => a.severity === s);
+      return [s, { labelled: l.length, precision: l.length ? l.filter(a => a.ackReason === 'Escalated').length / l.length : null }];
+    })),
+  };
 }

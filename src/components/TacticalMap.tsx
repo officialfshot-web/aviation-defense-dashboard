@@ -66,8 +66,6 @@ interface TacticalMapProps {
   focusPosition?: { lat: number; lng: number } | null;
   baseLocation?: { lat: number; lng: number; name: string; radiusKm: number };
   basemap?: Basemap;
-  aircraftImageMap?: Record<string, string | null>;
-  classificationMap?: Record<string, string | null>;
   trackHistory?: Record<string, Array<{ lat: number; lng: number; altitude?: number; timestamp: number }>>;
   showTracks?: boolean;
   showPredictedPaths?: boolean;
@@ -83,7 +81,7 @@ function baseZoom(radiusKm: number) {
   return Math.max(9, 14 - Math.log2(radiusKm / 5));
 }
 
-export default function TacticalMap({ assets, geofences = [], predictedPaths = [], pois = [], focusPosition, baseLocation, basemap = 'dark', aircraftImageMap = {}, classificationMap = {}, trackHistory = {}, showTracks = true, showPredictedPaths = true, followAssetId = null, selectedId = null, onAssetClick, onMapClick, onMapRightClick, onPoiClick }: TacticalMapProps) {
+export default function TacticalMap({ assets, geofences = [], predictedPaths = [], pois = [], focusPosition, baseLocation, basemap = 'dark', trackHistory = {}, showTracks = true, showPredictedPaths = true, followAssetId = null, selectedId = null, onAssetClick, onMapClick, onMapRightClick, onPoiClick }: TacticalMapProps) {
   const mapContainer = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map | null>(null);
   const assetLayer = useRef<L.LayerGroup | null>(null);
@@ -174,7 +172,7 @@ export default function TacticalMap({ assets, geofences = [], predictedPaths = [
     };
   }, [onMapRightClick]);
 
-  function getAssetMarker(asset: Asset, imageUrl: string | null | undefined, classification: string | null, selected: boolean): L.DivIcon {
+  function getAssetMarker(asset: Asset, classification: string | null, selected: boolean): L.DivIcon {
     const callsign = asset.metadata?.callsign?.trim() || asset.name;
     const alt = asset.position.altitude ? `${Math.round(asset.position.altitude).toLocaleString('en-US')} m` : '';
     const clsShort = classification ? classification[0].toUpperCase() : '';
@@ -190,9 +188,7 @@ export default function TacticalMap({ assets, geofences = [], predictedPaths = [
     const opacity = asset.metadata?.cooperative && !selected ? 0.55 : 1;
     const inner = isDrone
       ? `<span style="transform:rotate(-45deg);color:${MAP_COLORS.text};font-size:9px;font-weight:600;">UAS</span>`
-      : imageUrl
-        ? `<img src="${imageUrl}" style="width:100%;height:100%;object-fit:cover;" loading="lazy" onerror="this.style.display='none'" />`
-        : `<span style="color:${MAP_COLORS.text};font-size:10px;font-weight:500;">${clsShort || '·'}</span>`;
+      : `<span style="color:${MAP_COLORS.text};font-size:10px;font-weight:500;">${clsShort || '·'}</span>`;
     const heading = `<div style="position:absolute;left:50%;top:50%;width:0;height:0;transform:rotate(${Math.round(asset.heading || 0)}deg);"><div style="position:absolute;left:-1px;top:-19px;width:2px;height:6px;border-radius:1px;background:${ring};"></div></div>`;
     const shape = isDrone
       ? `width:22px;height:22px;margin:1px;transform:rotate(45deg);border-radius:4px;`
@@ -218,13 +214,11 @@ export default function TacticalMap({ assets, geofences = [], predictedPaths = [
     assetLayer.current.clearLayers();
 
     assets.forEach(asset => {
-      const icao24 = asset.metadata?.icao24 || asset.id;
-      const imageUrl = aircraftImageMap[icao24];
-      const classification = classificationMap[icao24] || asset.metadata?.classification || null;
+      const classification = asset.metadata?.classification || null;
       const score = asset.metadata?.threatScore;
       const selected = selectedId === asset.id;
 
-      const icon = getAssetMarker(asset, imageUrl, classification, selected);
+      const icon = getAssetMarker(asset, classification, selected);
 
       const rows: [string, string][] = [
         ['Source', asset.metadata?.source ?? '—'],
@@ -240,7 +234,7 @@ export default function TacticalMap({ assets, geofences = [], predictedPaths = [
       if (onAssetClick) marker.on('click', () => onAssetClick(asset));
       marker.addTo(assetLayer.current!);
     });
-  }, [assets, aircraftImageMap, classificationMap, selectedId]);
+  }, [assets, selectedId]);
 
   useEffect(() => {
     if (!map.current || !trackLayer.current) return;
